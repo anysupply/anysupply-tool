@@ -1,11 +1,123 @@
-# ANYSUPPLY Tool
+# ANYSUPPLY Tool (Rust)
 
-IP Changer · Modbus Poll · BACnet/IP · OPC UA · SNMP
+โปรแกรมรวมเครื่องมือ เลือกได้จากเมนู **Tools**
 
-ดาวน์โหลดที่ [Releases](https://github.com/anysupply/anysupply-tool/releases/latest)
+## ดาวน์โหลด
+
+[Releases](https://github.com/anysupply/anysupply-tool/releases/latest)
 
 | ไฟล์ | เครื่อง |
 |---|---|
 | `anysupply-tool-x64.exe` | Windows (Intel/AMD) |
 | `anysupply-tool-arm64.exe` | Windows ARM |
 | `anysupply-tool-macos-arm64.zip` | macOS 11+ (Apple Silicon) |
+
+## เครื่องมือ
+
+| เมนู | ทำอะไร |
+|---|---|
+| Tools → IP Changer (TCP/IPv4) | เปลี่ยน IP / Subnet mask / Gateway / DNS เหมือนหน้าต่าง IPv4 Properties ของ Windows |
+| Tools → Modbus Poll | Modbus master สำหรับทดสอบอุปกรณ์ (RTU, Modbus TCP/IP, RTU over TCP/IP) |
+| Tools → BACnet/IP Explorer | ค้นหาอุปกรณ์ (Who-Is) อ่าน object list / present value / property ใดก็ได้ |
+| Tools → OPC UA Client | เชื่อมต่อ OPC UA server, browse tree, อ่าน attribute และค่าแบบ watch list |
+| Tools → SNMP Browser | SNMP v1 / v2c: Get, Get Next, Walk |
+
+## BACnet/IP Explorer
+
+- **Who-Is**: broadcast ไปที่ `255.255.255.255` (หรือ broadcast ของ subnet เช่น `192.168.1.255`) แล้วรอ I-Am ตามเวลาที่ตั้ง
+- **Add by IP**: เพิ่มอุปกรณ์ด้วย IP ตรง ๆ (ใช้ device instance 4194303 แบบ wildcard)
+- ดับเบิลคลิกอุปกรณ์เพื่ออ่าน object list พร้อมชื่อ, Present Value, Units, Status flags (ใช้ ReadPropertyMultiple ถ้าอุปกรณ์รองรับ ไม่งั้นใช้ ReadProperty)
+- รองรับอุปกรณ์หลัง BACnet router (MS/TP) ผ่าน SNET/DNET
+- แถวล่าง: ReadProperty อ่าน property ใดก็ได้ ระบุ index ได้
+- ใช้ UDP 47808 — ถ้ามีโปรแกรม BACnet อื่นเปิดอยู่จะใช้พอร์ตอื่นแทน (อาจไม่ได้รับ I-Am ที่เป็น broadcast)
+
+### Engine: Built-in / BAC0 (Python)
+
+- เลือกได้ที่แถว **Engine** — ใช้ทีละตัว เพราะทั้งคู่ใช้ UDP 47808 (โปรแกรมจำค่าที่เลือกไว้)
+- **Built-in**: เขียนด้วย Rust ไม่ต้องติดตั้งอะไรเพิ่ม
+- **BAC0 (Python)**: ใช้ library [BAC0](https://github.com/ChristianTremblay/BAC0) — รองรับ segmentation และถาม router เพื่อค้นหาอุปกรณ์ใน network หลัง router ให้เอง
+- ครั้งแรกกด **Install BAC0** (ต้องมี Python 3.10 ขึ้นไปและอินเทอร์เน็ต) จะติดตั้งใน virtual environment แยกของโปรแกรม ไม่ยุ่งกับ Python ของเครื่อง (Windows: `%USERPROFILE%\.anysupply-tool\bac0-venv`, macOS: `~/Library/Application Support/ANYSUPPLY Tool/bac0-venv`)
+- BAC0 ใช้ network interface ที่ไปถึง Broadcast / IP ที่ระบุ — ถ้ามีหลาย interface ให้เลือก subnet จากปุ่ม **Subnets**
+
+## OPC UA Client
+
+- ใส่ Endpoint URL เช่น `opc.tcp://192.168.1.10:4840` → **Get Endpoints** เพื่อดู security ที่ server รองรับ → **Connect**
+- รองรับ Anonymous และ User/Password, Security None / Sign / SignAndEncrypt
+  (โหมด secure จะสร้าง client certificate ไว้ที่ `%LOCALAPPDATA%\ANYSUPPLY Tool\pki` และ trust server certificate อัตโนมัติ)
+- Browse tree ทางซ้าย: คลิกเพื่อดู attributes, ดับเบิลคลิกตัวแปรเพื่อเพิ่มเข้า watch list
+- Watch list อ่านค่าทุก ๆ N ms (Value, Type, Status, Source time) หรือพิมพ์ NodeId เอง เช่น `ns=2;s=Channel1.Device1.Tag1`
+
+## SNMP Browser
+
+- ใส่ IP, community, version แล้วกด Get / Get Next / Walk (v2c ใช้ GetBulk)
+- มี preset OID ที่ใช้บ่อย (system, ifTable, host resources, UPS-MIB)
+- Auto refresh อ่านค่าของทุก OID ในตารางซ้ำตามเวลาที่ตั้ง, Copy CSV ได้
+
+## Modbus Poll
+
+เมนูย่อย (แสดงเมื่อเลือก Modbus Poll):
+
+- **Connection** → Connect... (ตั้งค่าการเชื่อมต่อ), Quick Connect, Disconnect
+- **Setup** → Read/Write Definition... (Slave ID, Function 01/02/03/04, Address, Quantity, Scan rate), Reset Counters
+- **Functions** → Communication Traffic (ดู Tx/Rx เป็น hex), Write Single Coil (05), Write Single Register (06), Write Multiple Coils (15), Write Multiple Registers (16)
+- **Display** → Signed, Unsigned, Hex, Binary, Long AB CD / CD AB, Float AB CD / CD AB, PLC Addresses (Base 1)
+
+ดับเบิลคลิกที่ค่าในตาราง (Coils หรือ Holding Registers) เพื่อเขียนค่าได้ทันที
+บรรทัดสถานะแสดง `Tx = … : Err = … : ID = … : F = … : SR = …ms` และข้อความ error เช่น Timeout Error / Illegal Data Address
+
+## ธีม (สว่าง / มืด)
+
+- เลือกได้ 3 แบบ: **System** (ตาม Windows), **Light**, **Dark** — จากปุ่มที่มุมล่างซ้ายของแถบเมนู หรือเมนู **View**
+- `Ctrl+Shift+L` สลับสว่าง/มืดเร็ว ๆ
+- โปรแกรมจำค่าไว้ใน `%APPDATA%\ANYSUPPLY Tool\theme.txt`
+
+## อัปเดตโปรแกรม
+
+- ตอนเปิด โปรแกรมถาม GitHub Releases ของ repo ที่ตั้งใน `Cargo.toml` (`repository`) ว่ามีเวอร์ชันใหม่ไหม ถ้ามีจะขึ้นปุ่ม **Update to v…** ที่มุมล่างซ้าย หรือตรวจเองที่ **Help → Check for updates…**
+- กด **Download and install** แล้ว **Restart now** — โปรแกรมตรวจ SHA-256 ก่อนแทนที่ตัวเดิม
+- repo ต้องเป็น public และโฟลเดอร์ที่วางโปรแกรมต้องเขียนได้
+- เวอร์ชันก่อน 0.3.0 ไม่มีระบบนี้ ต้องลง 0.3.0 เองครั้งแรก
+
+ออกเวอร์ชันใหม่ (บน macOS, ต้องมี `cargo-xwin` และ `gh` ที่ login แล้ว):
+
+1. เพิ่มเลข `version` ใน `Cargo.toml`
+2. `./release.sh` — build ไฟล์ทั้งหมดลง `dist/`
+3. `./release.sh --publish "รายละเอียดเวอร์ชัน"` — build แล้วอัปโหลดขึ้น GitHub Releases
+
+## Build บน macOS
+
+```sh
+./build-macos.sh
+```
+
+ได้ `dist/ANYSUPPLY Tool.app` — IP Changer บน macOS ใช้ `networksetup` และถามรหัสผ่านผู้ดูแลเครื่องตอนกด Apply
+ค่าต่าง ๆ เก็บที่ `~/Library/Application Support/ANYSUPPLY Tool`
+
+## Build บน Windows
+
+```powershell
+cargo build --release
+```
+
+ไฟล์โปรแกรม: `target\release\anysupply-tool.exe` (ARM64 — ใช้ได้เฉพาะเครื่อง Windows ARM)
+
+สำหรับเครื่อง Windows ทั่วไป (Intel/AMD 64-bit):
+
+```powershell
+cargo build --release --target x86_64-pc-windows-msvc
+```
+
+ไฟล์: `target\x86_64-pc-windows-msvc\release\anysupply-tool.exe` — ไฟล์เดียว ไม่ต้องติดตั้ง VC++ Redistributable
+(`.cargo\config.toml` ตั้ง static CRT ไว้แล้ว)
+
+```powershell
+cargo test
+```
+
+ทดสอบ protocol และทดสอบเชื่อมต่อกับ Modbus TCP slave จำลอง, SNMP agent จำลอง, BACnet device จำลอง
+และ OPC UA server จริง (async-opcua) ที่รันในเครื่อง
+
+## หมายเหตุ
+
+- IP Changer ต้อง Run as Administrator (มีปุ่ม Restart as Admin ในโปรแกรม)
+- ภายใน IP Changer ใช้ `netsh interface ipv4 ...`

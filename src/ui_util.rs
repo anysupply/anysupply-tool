@@ -1,0 +1,574 @@
+// Shared look & feel: theme, animated loading widgets, toasts, tables and empty states.
+
+use eframe::egui::{self, Color32, Id, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Vec2};
+use std::f32::consts::TAU;
+
+// ---------------------------------------------------------------- palette
+
+pub const ACCENT: Color32 = Color32::from_rgb(59, 130, 246);
+pub const ACCENT_HOVER: Color32 = Color32::from_rgb(96, 158, 255);
+pub const OK: Color32 = Color32::from_rgb(34, 197, 94);
+pub const WARN: Color32 = Color32::from_rgb(245, 158, 11);
+pub const ERR: Color32 = Color32::from_rgb(239, 68, 68);
+
+pub fn ease_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - (1.0 - t).powi(3)
+}
+
+pub fn now(ctx: &egui::Context) -> f64 {
+    ctx.input(|i| i.time)
+}
+
+// ---------------------------------------------------------------- theme
+
+/// Folder for settings: `%<win_var>%\ANYSUPPLY Tool` or `~/Library/Application Support/ANYSUPPLY Tool`.
+pub fn data_dir(win_var: &str) -> Option<std::path::PathBuf> {
+    let base = if cfg!(target_os = "macos") {
+        std::path::PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support")
+    } else {
+        std::env::var_os(win_var)?.into()
+    };
+    Some(base.join("ANYSUPPLY Tool"))
+}
+
+/// Loads the system UI, Thai and monospace fonts when available, keeping egui's
+/// fonts as fallback for symbols and emoji.
+pub fn install_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    // egui does no text shaping: the Thai font needs zero-width vowel / tone marks (Thonburi has none).
+    let (dir, ui_font, thai_font, mono_font) = if cfg!(target_os = "macos") {
+        ("/System/Library/Fonts/".to_string(), "SFNS.ttf", "Supplemental/Tahoma.ttf", "SFNSMono.ttf")
+    } else {
+        let win = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into());
+        (format!("{win}\\Fonts\\"), "segoeui.ttf", "LeelawUI.ttf", "consola.ttf")
+    };
+    let load = |file: &str| std::fs::read(format!("{dir}{file}")).ok();
+    let prop = egui::FontFamily::Proportional;
+    if let Some(b) = load(ui_font) {
+        fonts.font_data.insert("ui".into(), egui::FontData::from_owned(b));
+        fonts.families.entry(prop.clone()).or_default().insert(0, "ui".into());
+    }
+    if let Some(b) = load(thai_font) {
+        fonts.font_data.insert("thai".into(), egui::FontData::from_owned(b));
+        fonts.families.entry(prop).or_default().push("thai".into());
+    }
+    if let Some(b) = load(mono_font) {
+        fonts.font_data.insert("mono".into(), egui::FontData::from_owned(b));
+        fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "mono".into());
+    }
+    ctx.set_fonts(fonts);
+}
+
+/// Registers the dark and light styles; `ctx.set_theme` then picks one (or follows Windows).
+pub fn install_themes(ctx: &egui::Context) {
+    ctx.set_style_of(egui::Theme::Dark, make_style(ctx, true));
+    ctx.set_style_of(egui::Theme::Light, make_style(ctx, false));
+}
+
+fn make_style(ctx: &egui::Context, dark: bool) -> egui::Style {
+    use egui::{FontFamily::*, FontId, TextStyle};
+    let mut style = (*ctx.style()).clone();
+    style.text_styles = [
+        (TextStyle::Heading, FontId::new(21.0, Proportional)),
+        (TextStyle::Body, FontId::new(14.0, Proportional)),
+        (TextStyle::Button, FontId::new(14.0, Proportional)),
+        (TextStyle::Small, FontId::new(11.5, Proportional)),
+        (TextStyle::Monospace, FontId::new(13.5, Monospace)),
+    ]
+    .into();
+    let s = &mut style.spacing;
+    s.item_spacing = Vec2::new(8.0, 7.0);
+    s.button_padding = Vec2::new(11.0, 5.0);
+    s.interact_size.y = 26.0;
+    s.window_margin = egui::Margin::same(12.0);
+    s.menu_margin = egui::Margin::same(8.0);
+    s.combo_width = 120.0;
+    style.animation_time = 0.18;
+
+    let mut v = if dark { egui::Visuals::dark() } else { egui::Visuals::light() };
+    let (panel, window, extreme, faint, inactive, hovered, stroke, text) = if dark {
+        (
+            Color32::from_rgb(24, 27, 34),
+            Color32::from_rgb(32, 36, 45),
+            Color32::from_rgb(17, 19, 24),
+            Color32::from_rgb(30, 34, 42),
+            Color32::from_rgb(40, 45, 56),
+            Color32::from_rgb(52, 59, 73),
+            Color32::from_rgb(55, 62, 76),
+            Color32::from_rgb(226, 230, 238),
+        )
+    } else {
+        (
+            Color32::from_rgb(244, 246, 250),
+            Color32::from_rgb(255, 255, 255),
+            Color32::from_rgb(255, 255, 255),
+            Color32::from_rgb(236, 240, 246),
+            Color32::from_rgb(228, 233, 241),
+            Color32::from_rgb(214, 222, 234),
+            Color32::from_rgb(208, 215, 226),
+            Color32::from_rgb(30, 36, 48),
+        )
+    };
+    v.panel_fill = panel;
+    v.window_fill = window;
+    v.extreme_bg_color = extreme;
+    v.faint_bg_color = faint;
+    v.code_bg_color = faint;
+    v.window_rounding = Rounding::same(12.0);
+    v.menu_rounding = Rounding::same(10.0);
+    v.window_stroke = Stroke::new(1.0f32, stroke);
+    v.window_shadow = egui::epaint::Shadow {
+        offset: Vec2::new(0.0, 8.0),
+        blur: 24.0,
+        spread: 0.0,
+        color: Color32::from_black_alpha(if dark { 110 } else { 40 }),
+    };
+    v.popup_shadow = v.window_shadow;
+    v.selection.bg_fill = ACCENT.gamma_multiply(if dark { 0.45 } else { 0.3 });
+    v.selection.stroke = Stroke::new(1.0f32, ACCENT);
+    v.hyperlink_color = ACCENT_HOVER;
+    v.override_text_color = Some(text);
+    let r = Rounding::same(7.0);
+    let w = &mut v.widgets;
+    w.noninteractive.bg_fill = window;
+    w.noninteractive.weak_bg_fill = window;
+    w.noninteractive.bg_stroke = Stroke::new(1.0f32, stroke);
+    w.noninteractive.rounding = r;
+    for (wv, fill) in [(&mut w.inactive, inactive), (&mut w.hovered, hovered), (&mut w.open, hovered)] {
+        wv.bg_fill = fill;
+        wv.weak_bg_fill = fill;
+        wv.rounding = r;
+        wv.bg_stroke = Stroke::NONE;
+    }
+    // Visible outline for text fields, checkboxes and radio buttons.
+    w.inactive.bg_stroke = Stroke::new(1.0f32, stroke);
+    w.hovered.bg_stroke = Stroke::new(1.0f32, ACCENT.gamma_multiply(0.6));
+    w.hovered.expansion = 1.0;
+    w.active.bg_fill = ACCENT;
+    w.active.weak_bg_fill = ACCENT;
+    w.active.rounding = r;
+    // Also used as strong_text_color() (headings), so it must contrast with the panel.
+    w.active.fg_stroke = Stroke::new(1.5f32, if dark { Color32::WHITE } else { Color32::from_rgb(15, 23, 42) });
+    style.visuals = v;
+    style
+}
+
+// ---------------------------------------------------------------- loading widgets
+
+/// Rotating arc whose length "breathes" — used everywhere something is loading.
+pub fn paint_spinner(p: &egui::Painter, c: Pos2, r: f32, color: Color32, t: f64, width: f32) {
+    p.circle_stroke(c, r, Stroke::new(width, color.gamma_multiply(0.18)));
+    let t = t as f32;
+    let start = t * 5.0;
+    let sweep = 0.9 + 3.6 * (0.5 + 0.5 * (t * 2.2).sin());
+    let n = 40;
+    let pts: Vec<Pos2> = (0..=n)
+        .map(|i| {
+            let a = start + sweep * i as f32 / n as f32;
+            c + r * Vec2::angled(a)
+        })
+        .collect();
+    p.add(Shape::line(pts, Stroke::new(width, color)));
+}
+
+pub fn spinner(ui: &mut egui::Ui, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let t = now(ui.ctx());
+        paint_spinner(ui.painter(), rect.center(), size * 0.4, ACCENT, t, (size / 9.0).max(2.0));
+        ui.ctx().request_repaint();
+    }
+    resp
+}
+
+/// Thin progress bar: indeterminate (sliding) when `progress` is None.
+pub fn paint_progress(p: &egui::Painter, rect: Rect, progress: Option<f32>, t: f64) {
+    let rr = Rounding::same(rect.height() / 2.0);
+    p.rect_filled(rect, rr, ACCENT.gamma_multiply(0.15));
+    match progress {
+        Some(f) => {
+            let mut r = rect;
+            r.set_width(rect.width() * f.clamp(0.0, 1.0));
+            p.rect_filled(r, rr, ACCENT);
+        }
+        None => {
+            let w = rect.width();
+            let phase = (t as f32 * 0.8).fract();
+            let x0 = rect.left() + (phase * 1.5 - 0.4) * w;
+            let seg = Rect::from_min_max(
+                Pos2::new(x0.max(rect.left()), rect.top()),
+                Pos2::new((x0 + w * 0.35).min(rect.right()), rect.bottom()),
+            );
+            if seg.width() > 0.0 {
+                p.rect_filled(seg, rr, ACCENT);
+            }
+        }
+    }
+}
+
+pub fn progress_bar(ui: &mut egui::Ui, width: f32, progress: Option<f32>) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 5.0), Sense::hover());
+    paint_progress(ui.painter(), rect, progress, now(ui.ctx()));
+    ui.ctx().request_repaint();
+}
+
+/// Centered loading state with a large spinner, message with animated dots and optional progress.
+pub fn loading_state(ui: &mut egui::Ui, text: &str, progress: Option<f32>) {
+    let dots = ".".repeat(((now(ui.ctx()) * 2.5) as usize % 3) + 1);
+    ui.vertical_centered(|ui| {
+        ui.add_space((ui.available_height() * 0.28).max(20.0));
+        spinner(ui, 46.0);
+        ui.add_space(12.0);
+        ui.label(RichText::new(format!("{}{dots}", text.trim_end_matches('.'))).size(16.0));
+        if let Some(f) = progress {
+            ui.add_space(6.0);
+            progress_bar(ui, 260.0, Some(f));
+            ui.label(RichText::new(format!("{:.0}%", f * 100.0)).small().weak());
+        }
+    });
+}
+
+/// Friendly placeholder shown when a list is empty; fades in.
+pub fn empty_state(ui: &mut egui::Ui, icon: &str, title: &str, hint: &str) {
+    let a = ui.ctx().animate_bool_with_time(ui.id().with(("empty", title)), true, 0.4);
+    ui.vertical_centered(|ui| {
+        ui.multiply_opacity(a);
+        ui.add_space((ui.available_height() * 0.25).max(16.0) + (1.0 - a) * 12.0);
+        ui.label(RichText::new(icon).size(42.0));
+        ui.add_space(6.0);
+        ui.label(RichText::new(title).size(17.0).strong());
+        ui.label(RichText::new(hint).weak());
+    });
+}
+
+/// Small dot that pulses while `active`.
+pub fn pulse_dot(ui: &mut egui::Ui, color: Color32, active: bool) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(14.0), Sense::hover());
+    let c = rect.center();
+    if active {
+        let t = (now(ui.ctx()) as f32 * 0.9).fract();
+        ui.painter().circle_filled(c, 3.5 + 4.0 * t, color.gamma_multiply(0.45 * (1.0 - t)));
+        ui.ctx().request_repaint();
+    }
+    ui.painter().circle_filled(c, 4.0, color);
+}
+
+/// Colored pill with a (pulsing) dot, e.g. "● Connected".
+pub fn status_pill(ui: &mut egui::Ui, color: Color32, text: &str, pulse: bool) {
+    egui::Frame::none()
+        .fill(color.gamma_multiply(0.14))
+        .rounding(Rounding::same(20.0))
+        .inner_margin(egui::Margin::symmetric(8.0, 2.0))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                pulse_dot(ui, color, pulse);
+                ui.label(RichText::new(text).color(color).strong());
+            });
+        });
+}
+
+/// Accent colored button for the main action of a screen.
+pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
+    let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
+        .fill(if ui.is_enabled() { ACCENT } else { ACCENT.gamma_multiply(0.4) })
+        .min_size(Vec2::new(0.0, 28.0));
+    ui.add(btn)
+}
+
+/// Rounded card used to group controls.
+pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    egui::Frame::none()
+        .fill(ui.visuals().window_fill)
+        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
+        .rounding(Rounding::same(10.0))
+        .inner_margin(egui::Margin::same(12.0))
+        .show(ui, add)
+        .inner
+}
+
+/// Title row at the top of each tool.
+pub fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(icon).size(24.0));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.label(RichText::new(title).heading().strong());
+            ui.label(RichText::new(subtitle).small().weak());
+        });
+    });
+}
+
+// ---------------------------------------------------------------- toasts
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum ToastKind {
+    Info,
+    Success,
+    Error,
+}
+
+#[derive(Clone)]
+struct Toast {
+    kind: ToastKind,
+    text: String,
+    born: f64,
+}
+
+const TOAST_LIFE: f64 = 4.0;
+
+pub fn toast(ctx: &egui::Context, kind: ToastKind, text: impl Into<String>) {
+    let born = now(ctx);
+    let text = text.into();
+    ctx.data_mut(|d| {
+        let list = d.get_temp_mut_or_default::<Vec<Toast>>(Id::new("toasts"));
+        list.retain(|t| t.text != text);
+        list.push(Toast { kind, text, born });
+        if list.len() > 4 {
+            list.remove(0);
+        }
+    });
+}
+
+/// Draws toasts in the bottom-right corner: slide in, fade out, click to dismiss.
+pub fn show_toasts(ctx: &egui::Context) {
+    let t = now(ctx);
+    let mut list: Vec<Toast> = ctx.data(|d| d.get_temp(Id::new("toasts")).unwrap_or_default());
+    list.retain(|x| t - x.born < TOAST_LIFE);
+    let screen = ctx.screen_rect();
+    let mut y = screen.bottom() - 44.0;
+    let mut dismissed = None;
+    for (i, x) in list.iter().enumerate().rev() {
+        let age = (t - x.born) as f32;
+        let appear = ease_out(age / 0.3);
+        let fade = ((TOAST_LIFE as f32 - age) / 0.4).clamp(0.0, 1.0);
+        let (icon, color) = match x.kind {
+            ToastKind::Info => ("ℹ", ACCENT),
+            ToastKind::Success => ("✔", OK),
+            ToastKind::Error => ("⚠", ERR),
+        };
+        let resp = egui::Area::new(Id::new(("toast", x.born.to_bits())))
+            .order(egui::Order::Tooltip)
+            .fixed_pos(Pos2::new(screen.right() - 360.0 + (1.0 - appear) * 60.0, y - 52.0))
+            .interactable(true)
+            .show(ctx, |ui| {
+                ui.multiply_opacity(appear.min(fade));
+                egui::Frame::popup(ui.style())
+                    .rounding(Rounding::same(10.0))
+                    .inner_margin(egui::Margin::symmetric(12.0, 9.0))
+                    .show(ui, |ui| {
+                        ui.set_width(320.0);
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(icon).color(color).size(18.0));
+                            ui.add(egui::Label::new(&x.text).wrap());
+                        });
+                        // Remaining-life bar.
+                        let r = ui.max_rect();
+                        let bar = Rect::from_min_size(
+                            Pos2::new(r.left(), r.bottom() + 5.0),
+                            Vec2::new(r.width() * (1.0 - age / TOAST_LIFE as f32).max(0.0), 2.0),
+                        );
+                        ui.painter().rect_filled(bar, 1.0, color.gamma_multiply(0.7));
+                    });
+            })
+            .response;
+        if resp.interact(Sense::click()).clicked() {
+            dismissed = Some(i);
+        }
+        y -= resp.rect.height() + 8.0;
+    }
+    if let Some(i) = dismissed {
+        list.remove(i);
+    }
+    if !list.is_empty() {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(Id::new("toasts"), list));
+}
+
+// ---------------------------------------------------------------- status bar
+
+/// Status line at the bottom of a tool: icon / spinner, message, sliding bar while busy.
+/// New error messages also pop up as a toast.
+pub fn status_bar(ctx: &egui::Context, id: &str, msg: &str, is_err: bool, busy: bool) {
+    let key = Id::new(("status_last", id));
+    // (last message, frame it was drawn). Toast only for errors that appear while this page
+    // stays on screen; errors that happened while it was hidden are only shown in the bar.
+    let frame = ctx.cumulative_pass_nr();
+    let last: Option<(String, u64)> = ctx.data(|d| d.get_temp(key));
+    let visible_before = last.as_ref().is_some_and(|(_, f)| *f + 1 >= frame);
+    if is_err && visible_before && last.as_ref().is_some_and(|(m, _)| m != msg) && !msg.is_empty() {
+        toast(ctx, ToastKind::Error, msg);
+    }
+    ctx.data_mut(|d| d.insert_temp(key, (msg.to_string(), frame)));
+    egui::TopBottomPanel::bottom(id.to_string())
+        .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(10.0, 5.0)))
+        .show(ctx, |ui| {
+            let top = ui.max_rect().top() - 5.0;
+            ui.horizontal(|ui| {
+                if busy {
+                    spinner(ui, 16.0);
+                } else if is_err {
+                    ui.label(RichText::new("⚠").color(ERR));
+                } else {
+                    ui.label(RichText::new("✔").color(OK));
+                }
+                let color = if is_err { ERR } else { ui.visuals().text_color() };
+                ui.add(egui::Label::new(RichText::new(msg).color(color)).truncate());
+            });
+            if busy {
+                let r = ui.max_rect();
+                let bar = Rect::from_min_max(Pos2::new(r.left() - 10.0, top), Pos2::new(r.right() + 10.0, top + 2.5));
+                paint_progress(ui.painter(), bar, None, now(ctx));
+                ctx.request_repaint();
+            }
+        });
+}
+
+// ---------------------------------------------------------------- table & inputs
+
+/// Scrollable table with fixed column widths (the last column takes the rest).
+/// `cell(row, col)` returns the text for each cell; `selected` highlights a row
+/// and is updated on click. Returns the row that was double-clicked, if any.
+pub fn table(
+    ui: &mut egui::Ui,
+    id: &str,
+    cols: &[(&str, f32)],
+    rows: usize,
+    selected: &mut Option<usize>,
+    mut cell: impl FnMut(usize, usize) -> String,
+) -> Option<usize> {
+    let row_h = ui.text_style_height(&egui::TextStyle::Body) + 8.0;
+    let mut double = None;
+    ui.push_id(id, |ui| {
+        let total = ui.available_width();
+        let fixed: f32 = cols[..cols.len() - 1].iter().map(|c| c.1).sum();
+        let mut w: Vec<f32> = cols.iter().map(|c| c.1).collect();
+        if let Some(last) = w.last_mut() {
+            *last = (total - fixed - 8.0 * cols.len() as f32).max(80.0);
+        }
+        // Header with a subtle background (painted behind the labels).
+        let hdr_bg = ui.painter().add(Shape::Noop);
+        let hdr = ui.horizontal(|ui| {
+            for (i, (name, _)) in cols.iter().enumerate() {
+                ui.add_sized([w[i], row_h], egui::Label::new(RichText::new(*name).strong().small()).truncate());
+            }
+        });
+        let hr = Rect::from_min_size(hdr.response.rect.min, Vec2::new(ui.max_rect().width(), row_h));
+        ui.painter().set(hdr_bg, Shape::rect_filled(hr, Rounding::same(6.0), ui.visuals().faint_bg_color));
+        egui::ScrollArea::both().auto_shrink([false, false]).show_rows(ui, row_h, rows, |ui, range| {
+            for r in range {
+                let is_sel = *selected == Some(r);
+                let bg = ui.painter().add(Shape::Noop);
+                let resp = ui
+                    .horizontal(|ui| {
+                        for (c, width) in w.iter().enumerate() {
+                            ui.add_sized([*width, row_h], egui::Label::new(cell(r, c)).truncate().selectable(false));
+                        }
+                    })
+                    .response;
+                let rect = Rect::from_min_size(resp.rect.min, Vec2::new(ui.max_rect().width(), row_h));
+                let resp = ui.interact(rect, ui.id().with(("row", r)), Sense::click());
+                let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.12);
+                let fill = if is_sel {
+                    ui.visuals().selection.bg_fill
+                } else if hover > 0.0 {
+                    ACCENT.gamma_multiply(0.12 * hover)
+                } else if r % 2 == 1 {
+                    ui.visuals().faint_bg_color
+                } else {
+                    Color32::TRANSPARENT
+                };
+                ui.painter().set(bg, Shape::rect_filled(rect, Rounding::same(5.0), fill));
+                if resp.clicked() {
+                    *selected = Some(r);
+                }
+                if resp.double_clicked() {
+                    double = Some(r);
+                }
+            }
+        });
+    });
+    double
+}
+
+/// Text input with a fixed width.
+pub fn text(ui: &mut egui::Ui, s: &mut String, width: f32) -> egui::Response {
+    ui.add(egui::TextEdit::singleline(s).desired_width(width).margin(Vec2::new(6.0, 4.0)))
+}
+
+/// Full-window fade used for page transitions: 1 → 0 over `dur` seconds since `since`.
+pub fn fade_overlay(ctx: &egui::Context, rect: Rect, since: f64, dur: f32) {
+    let age = (now(ctx) - since) as f32;
+    if age >= dur {
+        return;
+    }
+    let a = 1.0 - ease_out(age / dur);
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("page_fade")));
+    p.rect_filled(rect, 0.0, ctx.style().visuals.panel_fill.gamma_multiply(a));
+    ctx.request_repaint();
+}
+
+/// Startup splash: logo, breathing spinner, fades out after `dur` seconds.
+pub fn splash(ctx: &egui::Context, age: f32, dur: f32) {
+    if age >= dur {
+        return;
+    }
+    let fade = ((dur - age) / 0.45).clamp(0.0, 1.0);
+    let rect = ctx.screen_rect();
+    let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("splash")));
+    let v = &ctx.style().visuals;
+    p.rect_filled(rect, 0.0, v.panel_fill.gamma_multiply(fade));
+    let c = rect.center() - Vec2::new(0.0, 30.0);
+    // Logo: rotating ring of dots around a bolt.
+    let appear = ease_out(age / 0.6);
+    let t = age as f32;
+    for i in 0..12 {
+        let a = i as f32 / 12.0 * TAU + t * 1.6;
+        let k = (0.5 + 0.5 * ((i as f32) * 0.52 - t * 6.0).sin()) * appear;
+        p.circle_filled(c + Vec2::angled(a) * 46.0 * appear, 3.0 + 2.5 * k, ACCENT.gamma_multiply((0.3 + 0.7 * k) * fade));
+    }
+    let text_color = v.text_color().gamma_multiply(fade);
+    p.text(c, egui::Align2::CENTER_CENTER, "⚡", egui::FontId::proportional(40.0 * appear.max(0.1)), ACCENT.gamma_multiply(fade));
+    let y = c.y + 78.0 + (1.0 - appear) * 16.0;
+    p.text(
+        Pos2::new(c.x, y),
+        egui::Align2::CENTER_CENTER,
+        "ANYSUPPLY Tool",
+        egui::FontId::proportional(28.0),
+        text_color.gamma_multiply(appear),
+    );
+    p.text(
+        Pos2::new(c.x, y + 30.0),
+        egui::Align2::CENTER_CENTER,
+        "IP · Modbus · BACnet · OPC UA · SNMP",
+        egui::FontId::proportional(14.0),
+        v.weak_text_color().gamma_multiply(fade * appear),
+    );
+    let bar = Rect::from_center_size(Pos2::new(c.x, y + 62.0), Vec2::new(220.0, 4.0));
+    let p2 = p.clone().with_clip_rect(rect);
+    let mut p2 = p2;
+    p2.set_opacity(fade);
+    paint_progress(&p2, bar, Some((age / (dur - 0.45)).min(1.0)), age as f64);
+    ctx.request_repaint();
+}
+
+/// One CSV line: every field quoted, embedded quotes doubled, CRLF-terminated (Excel friendly).
+pub fn csv_row<S: AsRef<str>>(fields: &[S]) -> String {
+    let mut s = fields
+        .iter()
+        .map(|f| format!("\"{}\"", f.as_ref().replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(",");
+    s.push_str("\r\n");
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn csv_row_quotes_everything() {
+        assert_eq!(super::csv_row(&["a,b", "say \"hi\"", ""]), "\"a,b\",\"say \"\"hi\"\"\",\"\"\r\n");
+    }
+}
