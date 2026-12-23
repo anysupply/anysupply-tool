@@ -80,8 +80,8 @@
 
 ออกเวอร์ชันใหม่ (บน macOS, ต้องมี `cargo-xwin` และ `gh` ที่ login แล้ว):
 
-1. เพิ่มเลข `version` ใน `Cargo.toml`
-2. `./release.sh` — build ไฟล์ทั้งหมดลง `dist/`
+1. เพิ่มเลข `version` ใน `Cargo.toml` แล้วรัน `cargo update -p anysupply-tool`
+2. `./release.sh` — build ไฟล์ทั้งหมดลง `dist/`, จากนั้น commit และ `git push` เพื่อให้ tag ของ release ตรงกับโค้ด
 3. `./release.sh --publish "รายละเอียดเวอร์ชัน"` — build แล้วอัปโหลดขึ้น GitHub Releases
 
 ## Build บน macOS
