@@ -1,7 +1,7 @@
 use super::proto::*;
 use super::transport::*;
 use super::worker::*;
-use super::{format_registers, parse_reg_values, Format};
+use super::{address_label, quantity_from, short_address, format_registers, parse_address, parse_reg_values, Format, ModbusPoll, WriteDlg, WriteKind};
 use eframe::egui;
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -154,4 +154,88 @@ fn worker_connects_and_polls() {
 fn rtu_gap_is_reasonable() {
     assert_eq!(RtuTransport::gap_for_baud(9600), Duration::from_micros(4010));
     assert_eq!(RtuTransport::gap_for_baud(115200), Duration::from_millis(2));
+}
+
+#[test]
+fn modbus_addresses() {
+    let p = |t: &str| parse_address(true, 3, t).ok();
+    // As shown by Niagara: 40001 is holding register 0, modbus:2 is coil 1.
+    assert_eq!(p("40001"), Some((3, 0)));
+    assert_eq!(p("modbus:40001"), Some((3, 0)));
+    assert_eq!(p("modbus:2"), Some((1, 1)));
+    assert_eq!(parse_address(true, 1, "2"), Ok((1, 1)));
+    assert_eq!(p("2"), Some((3, 1)));
+    assert_eq!(p("10001"), Some((2, 0)));
+    assert_eq!(p("30010"), Some((4, 9)));
+    assert_eq!(p("00001"), Some((1, 0)));
+    assert_eq!(p("465536"), Some((3, 65535)));
+    for bad in ["", "0", "40000", "20001", "465537", "4000001", "-1", "abc", "ทดสอบ"] {
+        assert_eq!(p(bad), None, "{bad}");
+    }
+    assert_eq!(parse_address(false, 3, "40001"), Ok((3, 40001)));
+    assert!(parse_address(false, 3, "65536").is_err());
+    // Every function takes a single digit.
+    for fc in 1..=4 {
+        assert_eq!(parse_address(true, fc, "2"), Ok((fc, 1)));
+        assert_eq!(short_address(true, fc, 1), "2");
+        assert_eq!(parse_address(false, fc, "2"), Ok((fc, 2)));
+    }
+    for plc in [true, false] {
+        for fc in 1..=4 {
+            for a in [0, 1, 9998, 9999, 65535] {
+                assert_eq!(parse_address(plc, fc, &address_label(plc, fc, a)), Ok((fc, a)));
+                assert_eq!(parse_address(plc, fc, &short_address(plc, fc, a)), Ok((fc, a)));
+            }
+        }
+    }
+}
+
+#[test]
+fn write_uses_the_modbus_address() {
+    let mut w = WriteDlg::new(WriteKind::SingleRegister, 1, 4, Format::Signed, true);
+    assert_eq!(w.addr_text, "40005");
+    w.text = "7".into();
+    w.addr_text = "40001".into();
+    assert_eq!(w.build().unwrap().encode(), vec![6, 0, 0, 0, 7]);
+    w.addr_text = "30001".into();
+    assert!(w.build().is_err());
+}
+
+#[test]
+fn new_connection_clears_old_data() {
+    let wait = |m: &mut ModbusPoll, done: &dyn Fn(&ModbusPoll) -> bool| {
+        let end = Instant::now() + Duration::from_secs(5);
+        while !done(m) {
+            assert!(Instant::now() < end, "timeout");
+            std::thread::sleep(Duration::from_millis(5));
+            m.process_events();
+        }
+    };
+    let mut m = ModbusPoll::new(egui::Context::default());
+    m.set_poll(PollDef { scan_ms: 10, ..Default::default() });
+    m.conn = ConnCfg { host: "127.0.0.1".into(), port: spawn_slave(), delay_ms: 0, ..Default::default() };
+    m.connect();
+    wait(&mut m, &|m| m.data.is_some() && m.tx_count > 2);
+
+    // Let results of the old connection queue up, then connect to a port where nothing listens.
+    std::thread::sleep(Duration::from_millis(100));
+    m.conn.port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    m.connect();
+    assert!(m.data.is_none());
+    wait(&mut m, &|m| m.conn_err.as_deref().is_some_and(|e| e.starts_with("Cannot connect")));
+    assert!(m.data.is_none() && m.poll_err.is_none() && m.traffic.is_empty());
+    assert_eq!((m.tx_count, m.err_count), (0, 0));
+
+    // A working connection shows its own values again.
+    m.conn.port = spawn_slave();
+    m.connect();
+    wait(&mut m, &|m| m.data.is_some());
+}
+
+#[test]
+fn quantity_is_kept_from_address_0() {
+    assert_eq!(quantity_from(0, 1), 1);
+    assert_eq!(quantity_from(0, 2000), 2000);
+    assert_eq!(quantity_from(65535, 10), 1);
+    assert_eq!(quantity_from(65530, 10), 6);
 }

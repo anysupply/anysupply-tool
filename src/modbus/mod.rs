@@ -186,6 +186,92 @@ fn hex_bytes(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02X}")).collect::<Vec<_>>().join(" ")
 }
 
+// ---------------------------------------------------------------- addresses
+
+/// The address as other tools (Niagara, PLC manuals) write it: 00001 coil, 10001 discrete
+/// input, 30001 input register, 40001 holding register; six digits above 9999.
+/// Without `plc` it is the number that is sent, counted from 0.
+fn address_label(plc: bool, fc: u8, addr: u16) -> String {
+    if !plc {
+        return format!("{addr:05}");
+    }
+    let table = match fc {
+        1 => 0,
+        2 => 1,
+        4 => 3,
+        _ => 4,
+    };
+    let n = addr as u32 + 1;
+    if n <= 9999 {
+        format!("{table}{n:04}")
+    } else {
+        format!("{table}{n:05}")
+    }
+}
+
+/// The number to type once the function is chosen: 2 for coil 00002 or register 40002.
+fn short_address(plc: bool, fc: u8, addr: u16) -> String {
+    match addr {
+        _ if !plc => addr.to_string(),
+        0..=9998 => (addr + 1).to_string(),
+        // From here on a bare number would be read as 1xxxx, 3xxxx or 4xxxx.
+        _ => address_label(plc, fc, addr),
+    }
+}
+
+/// Returns (function, address to send). A short number such as 2 belongs to the selected
+/// function `fc`, except in Niagara's form "modbus:2", which is a coil.
+fn parse_address(plc: bool, fc: u8, text: &str) -> Result<(u8, u16), String> {
+    let text = text.trim();
+    if !plc {
+        let n = parse_int(text)?;
+        return u16::try_from(n).map(|a| (fc, a)).map_err(|_| "Enter an address from 0 to 65535".into());
+    }
+    let (digits, short_fc) = match text.get(..7) {
+        Some(p) if p.eq_ignore_ascii_case("modbus:") => (text[7..].trim(), 1),
+        _ => (text, fc),
+    };
+    let bad = || format!("\"{text}\" is not a Modbus address such as 40001");
+    if digits.is_empty() || digits.len() > 6 || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let (fc, n) = if digits.len() < 5 {
+        (short_fc, digits)
+    } else {
+        let fc = match digits.as_bytes()[0] {
+            b'0' => 1,
+            b'1' => 2,
+            b'3' => 4,
+            b'4' => 3,
+            _ => return Err(bad()),
+        };
+        (fc, &digits[1..])
+    };
+    let n: u32 = n.parse().map_err(|_| bad())?;
+    match n {
+        1..=65536 => Ok((fc, (n - 1) as u16)),
+        _ => Err(bad()),
+    }
+}
+
+/// `qty` without running past the last address. (65536 values from address 0 do not fit a u16.)
+fn quantity_from(addr: u16, qty: u16) -> u16 {
+    (qty as u32).min(65536 - addr as u32) as u16
+}
+
+struct DefDlg {
+    def: PollDef,
+    plc: bool,
+    addr_text: String,
+}
+
+impl DefDlg {
+    fn new(def: PollDef, plc: bool) -> Self {
+        let addr_text = short_address(plc, def.fc, def.addr);
+        DefDlg { def, plc, addr_text }
+    }
+}
+
 // ---------------------------------------------------------------- write dialog
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -197,6 +283,14 @@ enum WriteKind {
 }
 
 impl WriteKind {
+    /// The read function of the table that is written: coils or holding registers.
+    fn table(self) -> u8 {
+        match self {
+            WriteKind::SingleCoil | WriteKind::MultipleCoils => 1,
+            _ => 3,
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             WriteKind::SingleCoil => "Write Single Coil (05)",
@@ -210,7 +304,8 @@ impl WriteKind {
 struct WriteDlg {
     kind: WriteKind,
     unit: u8,
-    addr: u16,
+    plc: bool,
+    addr_text: String,
     coil_on: bool,
     text: String,
     format: Format,
@@ -218,13 +313,18 @@ struct WriteDlg {
 }
 
 impl WriteDlg {
-    fn new(kind: WriteKind, unit: u8, addr: u16, format: Format) -> Self {
+    fn new(kind: WriteKind, unit: u8, addr: u16, format: Format, plc: bool) -> Self {
         let format = if kind == WriteKind::SingleRegister && format.is32() { Format::Signed } else { format };
-        WriteDlg { kind, unit, addr, coil_on: true, text: String::new(), format, status: None }
+        let addr_text = address_label(plc, kind.table(), addr);
+        WriteDlg { kind, unit, plc, addr_text, coil_on: true, text: String::new(), format, status: None }
     }
 
     fn build(&self) -> Result<Request, String> {
-        let addr = self.addr;
+        let (table, addr) = parse_address(self.plc, self.kind.table(), &self.addr_text)?;
+        if table != self.kind.table() {
+            let what = if self.kind.table() == 1 { "a coil" } else { "a holding register" };
+            return Err(format!("{} is not {what}", self.addr_text.trim()));
+        }
         match self.kind {
             WriteKind::SingleCoil => Ok(Request::WriteSingleCoil { addr, value: self.coil_on }),
             WriteKind::SingleRegister => {
@@ -260,8 +360,11 @@ pub struct ModbusPoll {
     conn: ConnCfg,
     def: PollDef,
     conn_edit: Option<ConnCfg>,
-    def_edit: Option<PollDef>,
+    def_edit: Option<DefDlg>,
     want_connected: bool,
+    /// Set by connect() until the new connection is open: results that are still
+    /// queued belong to the previous one.
+    awaiting_new: bool,
     connected: bool,
     conn_desc: String,
     conn_err: Option<String>,
@@ -271,7 +374,8 @@ pub struct ModbusPoll {
     poll_err: Option<String>,
     last_ms: u128,
     format: Format,
-    base1: bool,
+    /// Show and enter addresses as 40001 instead of 0.
+    plc: bool,
     traffic: VecDeque<(bool, String)>,
     traffic_seq: u64,
     traffic_paused: bool,
@@ -309,6 +413,7 @@ impl ModbusPoll {
             conn_edit: None,
             def_edit: None,
             want_connected: false,
+            awaiting_new: false,
             connected: false,
             conn_desc: String::new(),
             conn_err: None,
@@ -318,7 +423,7 @@ impl ModbusPoll {
             poll_err: None,
             last_ms: 0,
             format: Format::Signed,
-            base1: false,
+            plc: true,
             traffic: VecDeque::new(),
             traffic_seq: 0,
             traffic_paused: false,
@@ -345,6 +450,16 @@ impl ModbusPoll {
         self.want_connected = true;
         self.connected = false;
         self.conn_err = Some("connecting...".into());
+        // Nothing of the previous connection may look like it came from the new one.
+        self.awaiting_new = true;
+        self.data = None;
+        self.poll_err = None;
+        self.last_ms = 0;
+        self.tx_count = 0;
+        self.err_count = 0;
+        self.changed_at.clear();
+        self.traffic.clear();
+        self.traffic_seq = 0;
         let _ = self.cmd.send(Cmd::Connect(self.conn.clone()));
     }
 
@@ -362,7 +477,7 @@ impl ModbusPoll {
     }
 
     fn open_write(&mut self, kind: WriteKind) {
-        self.write = Some(WriteDlg::new(kind, self.def.unit, self.def.addr, self.format));
+        self.write = Some(WriteDlg::new(kind, self.def.unit, self.def.addr, self.format, self.plc));
     }
 
     fn open_connection_dialog(&mut self) {
@@ -393,7 +508,9 @@ impl ModbusPoll {
     pub fn process_events(&mut self) {
         while let Ok(e) = self.evt.try_recv() {
             match e {
+                Evt::PollOk { .. } | Evt::PollErr(_) | Evt::Traffic { .. } if self.awaiting_new => {}
                 Evt::Connected(d) => {
+                    self.awaiting_new = false;
                     self.connected = true;
                     self.conn_desc = d;
                     self.conn_err = None;
@@ -464,7 +581,7 @@ impl ModbusPoll {
         });
         ui.menu_button("Setup", |ui| {
             if ui.button("Read/Write Definition...").clicked() {
-                self.def_edit = Some(self.def.clone());
+                self.def_edit = Some(DefDlg::new(self.def.clone(), self.plc));
                 ui.close_menu();
             }
             if ui.button("Reset Counters").clicked() {
@@ -502,7 +619,7 @@ impl ModbusPoll {
                 }
             }
             ui.separator();
-            if ui.checkbox(&mut self.base1, "PLC Addresses (Base 1)").clicked() {
+            if ui.checkbox(&mut self.plc, "Modbus addresses (40001)").clicked() {
                 ui.close_menu();
             }
         });
@@ -529,7 +646,7 @@ impl ModbusPoll {
                     self.open_connection_dialog();
                 }
                 if ui.button("Read/Write Definition...").clicked() {
-                    self.def_edit = Some(self.def.clone());
+                    self.def_edit = Some(DefDlg::new(self.def.clone(), self.plc));
                 }
                 ui.separator();
                 ui.label("Format:");
@@ -607,7 +724,6 @@ impl ModbusPoll {
         let qty = cells.len();
         let rows = qty.clamp(1, 10);
         let cols = qty.div_ceil(10).max(1);
-        let base = if self.base1 { 1 } else { 0 };
         let writable = matches!(self.def.fc, 1 | 3);
         let mut clicked = None;
 
@@ -622,8 +738,8 @@ impl ModbusPoll {
                     for c in 0..cols {
                         let i = c * 10 + r;
                         if i < qty {
-                            let addr = self.def.addr as u32 + i as u32 + base;
-                            ui.label(RichText::new(format!("{addr:05}")).monospace().weak());
+                            let addr = address_label(self.plc, self.def.fc, self.def.addr.saturating_add(i as u16));
+                            ui.label(RichText::new(addr).monospace().weak());
                             let bg = ui.painter().add(egui::Shape::Noop);
                             let resp = ui.add(
                                 egui::Label::new(RichText::new(format!("{:>12}", cells[i])).monospace())
@@ -659,19 +775,19 @@ impl ModbusPoll {
         let unit = self.def.unit;
         match (self.def.fc, &self.data) {
             (1, Some(Response::Bits(b))) => {
-                let mut w = WriteDlg::new(WriteKind::SingleCoil, unit, self.def.addr + i as u16, self.format);
+                let mut w = WriteDlg::new(WriteKind::SingleCoil, unit, self.def.addr + i as u16, self.format, self.plc);
                 w.coil_on = !b.get(i).copied().unwrap_or(false);
                 self.write = Some(w);
             }
             (3, _) if self.format.is32() => {
                 let start = i - i % 2;
                 let mut w =
-                    WriteDlg::new(WriteKind::MultipleRegisters, unit, self.def.addr + start as u16, self.format);
+                    WriteDlg::new(WriteKind::MultipleRegisters, unit, self.def.addr + start as u16, self.format, self.plc);
                 w.text = cells.get(start).filter(|s| *s != "-").cloned().unwrap_or_default();
                 self.write = Some(w);
             }
             (3, _) => {
-                let mut w = WriteDlg::new(WriteKind::SingleRegister, unit, self.def.addr + i as u16, self.format);
+                let mut w = WriteDlg::new(WriteKind::SingleRegister, unit, self.def.addr + i as u16, self.format, self.plc);
                 w.text = cells.get(i).filter(|s| *s != "-").cloned().unwrap_or_default();
                 self.write = Some(w);
             }
@@ -784,9 +900,9 @@ impl ModbusPoll {
     }
 
     fn definition_window(&mut self, ctx: &egui::Context) {
-        let Some(d) = self.def_edit.as_mut() else { return };
+        let Some(DefDlg { def: d, plc, addr_text }) = self.def_edit.as_mut() else { return };
         let (mut open, mut ok, mut cancel) = (true, false, false);
-        let base = if self.base1 { 1u32 } else { 0 };
+        let mut addr_ok = false;
         egui::Window::new("Read/Write Definition")
             .open(&mut open)
             .collapsible(false)
@@ -798,16 +914,35 @@ impl ModbusPoll {
                     ui.end_row();
                     ui.label("Function:");
                     let cur = FUNCTIONS.iter().find(|f| f.0 == d.fc).map(|f| f.1).unwrap_or("");
+                    let old_fc = d.fc;
                     egui::ComboBox::from_id_salt("def_fc").width(240.0).selected_text(cur).show_ui(ui, |ui| {
                         for (fc, name) in FUNCTIONS {
                             ui.selectable_value(&mut d.fc, fc, name);
                         }
                     });
+                    if d.fc != old_fc {
+                        *addr_text = short_address(*plc, d.fc, d.addr);
+                    }
                     ui.end_row();
                     ui.label("Address:");
-                    let mut a = d.addr as u32 + base;
-                    ui.add(egui::DragValue::new(&mut a).range(base..=65535 + base));
-                    d.addr = (a - base) as u16;
+                    ui.horizontal(|ui| {
+                        ui.add(egui::TextEdit::singleline(addr_text).desired_width(90.0));
+                        if ui.checkbox(plc, "First address is 1").on_hover_text("On: 1 is the first address, as in Niagara (modbus:1, 40001).\nOff: 0 is the first address.").changed() {
+                            *addr_text = short_address(*plc, d.fc, d.addr);
+                        }
+                    });
+                    ui.end_row();
+                    // A number such as 40001 also selects the function.
+                    let parsed = parse_address(*plc, d.fc, addr_text);
+                    if let Ok((fc, addr)) = parsed {
+                        (d.fc, d.addr) = (fc, addr);
+                    }
+                    ui.label("");
+                    match &parsed {
+                        Ok((fc, addr)) => ui.label(RichText::new(format!("Reads {} (sent as address {addr})", address_label(true, *fc, *addr))).small().weak()),
+                        Err(e) => ui.colored_label(RED, e),
+                    };
+                    addr_ok = parsed.is_ok();
                     ui.end_row();
                     let max_qty: u16 = if d.fc <= 2 { 2000 } else { 125 };
                     d.qty = d.qty.clamp(1, max_qty);
@@ -823,13 +958,14 @@ impl ModbusPoll {
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ok = ui.add_sized([80.0, 24.0], egui::Button::new("OK")).clicked();
+                    ok = ui.add_enabled_ui(addr_ok, |ui| ui.add_sized([80.0, 24.0], egui::Button::new("OK")).clicked()).inner;
                     cancel = ui.add_sized([80.0, 24.0], egui::Button::new("Cancel")).clicked();
                 });
             });
         if ok {
-            if let Some(mut d) = self.def_edit.take() {
-                d.qty = d.qty.min((65536 - d.addr as u32) as u16);
+            if let Some(DefDlg { def: mut d, plc, .. }) = self.def_edit.take() {
+                self.plc = plc;
+                d.qty = quantity_from(d.addr, d.qty);
                 self.set_poll(d);
             }
         }
@@ -841,7 +977,6 @@ impl ModbusPoll {
     fn write_window(&mut self, ctx: &egui::Context) {
         let Some(w) = self.write.as_mut() else { return };
         let (mut open, mut send) = (true, None);
-        let base = if self.base1 { 1u32 } else { 0 };
         egui::Window::new(w.kind.title())
             .id(egui::Id::new("mb_write"))
             .open(&mut open)
@@ -853,9 +988,7 @@ impl ModbusPoll {
                     ui.add(egui::DragValue::new(&mut w.unit).range(0..=247));
                     ui.end_row();
                     ui.label("Address:");
-                    let mut a = w.addr as u32 + base;
-                    ui.add(egui::DragValue::new(&mut a).range(base..=65535 + base));
-                    w.addr = (a - base) as u16;
+                    ui.add(egui::TextEdit::singleline(&mut w.addr_text).desired_width(90.0));
                     ui.end_row();
 
                     if matches!(w.kind, WriteKind::SingleRegister | WriteKind::MultipleRegisters) {

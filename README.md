@@ -60,7 +60,11 @@
 - **Connection** → Connect... (ตั้งค่าการเชื่อมต่อ), Quick Connect, Disconnect
 - **Setup** → Read/Write Definition... (Slave ID, Function 01/02/03/04, Address, Quantity, Scan rate), Reset Counters
 - **Functions** → Communication Traffic (ดู Tx/Rx เป็น hex), Write Single Coil (05), Write Single Register (06), Write Multiple Coils (15), Write Multiple Registers (16)
-- **Display** → Signed, Unsigned, Hex, Binary, Long AB CD / CD AB, Float AB CD / CD AB, PLC Addresses (Base 1)
+- **Display** → Signed, Unsigned, Hex, Binary, Long AB CD / CD AB, Float AB CD / CD AB, Modbus addresses (40001)
+
+เลือก **Function** แล้วใส่ **Address** เป็นเลขสั้น ๆ ได้เลย เช่น Function 01 + `2` = coil ตัวที่ 2 (`modbus:2` ใน Niagara), Function 03 + `1` = `40001`
+หรือใส่เลขเต็ม โปรแกรมเลือก Function ให้เอง: `40001` = Holding Register ตัวแรก, `30001` = Input Register, `10001` = Discrete Input, `00001` หรือ `modbus:1` = Coil
+ถ้าคู่มืออุปกรณ์นับ address จาก 0 ให้เอาเครื่องหมาย **First address is 1** ออก
 
 ดับเบิลคลิกที่ค่าในตาราง (Coils หรือ Holding Registers) เพื่อเขียนค่าได้ทันที
 บรรทัดสถานะแสดง `Tx = … : Err = … : ID = … : F = … : SR = …ms` และข้อความ error เช่น Timeout Error / Illegal Data Address
