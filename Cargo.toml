@@ -1,6 +1,6 @@
 [package]
 name = "anysupply-tool"
-version = "0.3.2"
+version = "0.3.3"
 edition = "2021"
 # The app looks for updates in this repository's GitHub Releases.
 repository = "https://github.com/anysupply/anysupply-tool"
@@ -15,6 +15,9 @@ serialport = "4"
 async-opcua = { version = "0.19", features = ["client"] }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+
+[build-dependencies]
+embed-resource = "3"
 
 [profile.release]
 opt-level = "s"

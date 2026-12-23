@@ -1,7 +1,6 @@
 // Shared look & feel: theme, animated loading widgets, toasts, tables and empty states.
 
 use eframe::egui::{self, Color32, Id, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Vec2};
-use std::f32::consts::TAU;
 
 // ---------------------------------------------------------------- palette
 
@@ -510,8 +509,17 @@ pub fn fade_overlay(ctx: &egui::Context, rect: Rect, since: f64, dur: f32) {
     ctx.request_repaint();
 }
 
-/// Startup splash: logo, breathing spinner, fades out after `dur` seconds.
-pub fn splash(ctx: &egui::Context, age: f32, dur: f32) {
+/// Loads a PNG that is part of the program.
+pub fn load_png(ctx: &egui::Context, name: &str, png: &[u8]) -> egui::TextureHandle {
+    let i = eframe::icon_data::from_png_bytes(png).expect("built-in PNG");
+    let img = egui::ColorImage::from_rgba_unmultiplied([i.width as usize, i.height as usize], &i.rgba);
+    // Shown smaller than it is, so blend between sizes.
+    let options = egui::TextureOptions { mipmap_mode: Some(egui::TextureFilter::Linear), ..egui::TextureOptions::LINEAR };
+    ctx.load_texture(name, img, options)
+}
+
+/// Startup splash: logo and progress bar, fades out after `dur` seconds.
+pub fn splash(ctx: &egui::Context, logo: &egui::TextureHandle, age: f32, dur: f32) {
     if age >= dur {
         return;
     }
@@ -520,18 +528,14 @@ pub fn splash(ctx: &egui::Context, age: f32, dur: f32) {
     let p = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, Id::new("splash")));
     let v = &ctx.style().visuals;
     p.rect_filled(rect, 0.0, v.panel_fill.gamma_multiply(fade));
-    let c = rect.center() - Vec2::new(0.0, 30.0);
-    // Logo: rotating ring of dots around a bolt.
+    let c = rect.center() - Vec2::new(0.0, 60.0);
     let appear = ease_out(age / 0.6);
-    let t = age as f32;
-    for i in 0..12 {
-        let a = i as f32 / 12.0 * TAU + t * 1.6;
-        let k = (0.5 + 0.5 * ((i as f32) * 0.52 - t * 6.0).sin()) * appear;
-        p.circle_filled(c + Vec2::angled(a) * 46.0 * appear, 3.0 + 2.5 * k, ACCENT.gamma_multiply((0.3 + 0.7 * k) * fade));
-    }
     let text_color = v.text_color().gamma_multiply(fade);
-    p.text(c, egui::Align2::CENTER_CENTER, "⚡", egui::FontId::proportional(40.0 * appear.max(0.1)), ACCENT.gamma_multiply(fade));
-    let y = c.y + 78.0 + (1.0 - appear) * 16.0;
+    let w = 260.0 * (0.85 + 0.15 * appear);
+    let logo_rect = Rect::from_center_size(c, Vec2::new(w, w / logo.aspect_ratio()));
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    p.image(logo.id(), logo_rect, uv, Color32::WHITE.gamma_multiply(fade * appear));
+    let y = c.y + 112.0 + (1.0 - appear) * 16.0;
     p.text(
         Pos2::new(c.x, y),
         egui::Align2::CENTER_CENTER,

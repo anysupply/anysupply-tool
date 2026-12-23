@@ -105,6 +105,8 @@ struct Shell {
     start: Option<f64>,
     switched_at: f64,
     updater: updater::Updater,
+    logo: egui::TextureHandle,
+    logo_small: egui::TextureHandle,
 }
 
 impl Shell {
@@ -300,7 +302,8 @@ impl eframe::App for Shell {
             )
             .show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
-                    ui.label(RichText::new("⚡ ANYSUPPLY").strong().color(ACCENT).size(15.0));
+                    ui.add(egui::Image::new((self.logo_small.id(), Vec2::new(48.0, 22.0))));
+                    ui.label(RichText::new("ANYSUPPLY").strong().color(ACCENT).size(15.0));
                     ui.add_space(8.0);
                     ui.menu_button("File", |ui| {
                         if ui.button("Exit").clicked() {
@@ -385,7 +388,7 @@ impl eframe::App for Shell {
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.label(RichText::new("⚡").size(36.0).color(ACCENT));
+                    ui.add(egui::Image::new((self.logo.id(), Vec2::new(220.0, 220.0 / self.logo.aspect_ratio()))));
                     ui.heading("ANYSUPPLY Tool");
                     ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).weak());
                 });
@@ -399,14 +402,24 @@ impl eframe::App for Shell {
 
         ui_util::fade_overlay(ctx, content, self.switched_at, 0.3);
         ui_util::show_toasts(ctx);
-        ui_util::splash(ctx, (now - start) as f32, 1.9);
+        ui_util::splash(ctx, &self.logo, (now - start) as f32, 1.9);
     }
+}
+
+/// The window and taskbar icon. On macOS the app bundle has it; empty data keeps eframe from
+/// replacing it with its own.
+fn window_icon() -> egui::IconData {
+    if cfg!(target_os = "macos") {
+        return egui::IconData::default();
+    }
+    eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).unwrap_or_default()
 }
 
 fn main() -> eframe::Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ANYSUPPLY Tool")
+            .with_icon(window_icon())
             .with_inner_size([1100.0, 700.0])
             .with_min_inner_size([720.0, 480.0]),
         ..Default::default()
@@ -438,6 +451,8 @@ fn main() -> eframe::Result<()> {
                 start: None,
                 switched_at: -10.0,
                 updater: updater::Updater::new(cc.egui_ctx.clone()),
+                logo: ui_util::load_png(&cc.egui_ctx, "logo", include_bytes!("../assets/logo.png")),
+                logo_small: ui_util::load_png(&cc.egui_ctx, "logo_small", include_bytes!("../assets/mark.png")),
             }))
         }),
     )
