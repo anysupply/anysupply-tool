@@ -2,7 +2,7 @@
 // Downloads go through the curl that ships with macOS and Windows 10+, so the
 // system's certificates and proxy variables apply.
 
-use crate::ui_util::{ACCENT, OK};
+use crate::ui_util::{data_dir, primary_button, ACCENT, OK};
 use eframe::egui::{self, RichText};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -202,18 +202,36 @@ fn swap(new: &Path, app: &Path, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Holds the version the user does not want to be told about again.
+fn skip_file() -> Option<PathBuf> {
+    data_dir("APPDATA").map(|d| d.join("skipped-version.txt"))
+}
+
+fn save_skipped(file: &Path, version: &str) {
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let _ = std::fs::write(file, version);
+}
+
+fn is_skipped(file: &Path, version: &str) -> bool {
+    std::fs::read_to_string(file).is_ok_and(|s| s.trim() == version)
+}
+
 pub struct Updater {
     state: Arc<Mutex<State>>,
     ctx: egui::Context,
     /// After a swap current_exe() may point at the old program, so keep this one.
     app: Result<PathBuf, String>,
     show: bool,
+    /// The window has opened by itself, which happens once per start.
+    prompted: bool,
 }
 
 impl Updater {
     /// Checks once in the background; only a newer version is shown.
     pub fn new(ctx: egui::Context) -> Self {
-        let u = Updater { state: Arc::new(Mutex::new(State::Idle)), ctx, app: installed_path(), show: false };
+        let u = Updater { state: Arc::new(Mutex::new(State::Idle)), ctx, app: installed_path(), show: false, prompted: false };
         if let Ok(app) = u.app.clone() {
             // The old Windows program can only be deleted once it has exited.
             std::thread::spawn(move || {
@@ -308,18 +326,24 @@ impl Updater {
     }
 
     pub fn window(&mut self, ctx: &egui::Context) {
+        let state = self.state.lock().unwrap().clone();
+        if let (State::Available(r), false) = (&state, self.prompted) {
+            self.prompted = true;
+            self.show |= !skip_file().is_some_and(|f| is_skipped(&f, &r.version));
+        }
         if !self.show {
             return;
         }
-        let state = self.state.lock().unwrap().clone();
         let mut open = true;
+        let mut close = false;
         egui::Window::new("Software update")
+            .id(egui::Id::new("software_update"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.set_width(380.0);
+                ui.set_width(420.0);
                 ui.label(RichText::new(format!("Installed: v{}", env!("CARGO_PKG_VERSION"))).weak());
                 ui.add_space(4.0);
                 match state {
@@ -333,14 +357,30 @@ impl Updater {
                         ui.label(RichText::new("This is the latest version.").color(OK));
                     }
                     State::Available(r) => {
-                        ui.label(RichText::new(format!("Version {} is available", r.version)).strong().color(ACCENT));
+                        ui.label(RichText::new(format!("Version {} is available", r.version)).strong().size(17.0).color(ACCENT));
                         if !r.notes.is_empty() {
+                            ui.add_space(4.0);
+                            ui.label(RichText::new("What's new").strong());
                             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| ui.label(&r.notes));
                         }
-                        ui.add_space(6.0);
-                        if ui.button(format!("Download and install ({:.1} MB)", r.size as f64 / 1e6)).clicked() {
-                            self.start_install(r);
-                        }
+                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            let skip = ui.button("Cancel").on_hover_text("Do not show this version again");
+                            if skip.clicked() {
+                                if let Some(f) = skip_file() {
+                                    save_skipped(&f, &r.version);
+                                }
+                                close = true;
+                            }
+                            if ui.button("Remind me later").on_hover_text("Show this again the next time the program starts").clicked() {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if primary_button(ui, &format!("Update ({:.1} MB)", r.size as f64 / 1e6)).clicked() {
+                                    self.start_install(r.clone());
+                                }
+                            });
+                        });
                     }
                     State::Downloading(r, file) => {
                         let done = std::fs::metadata(&file).map_or(0, |m| m.len());
@@ -374,7 +414,7 @@ impl Updater {
                     }
                 }
             });
-        self.show = open;
+        self.show = open && !close;
     }
 }
 
@@ -412,6 +452,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn only_the_cancelled_version_is_skipped() {
+        let d = temp("skip");
+        let f = d.join("settings").join("skipped-version.txt");
+        assert!(!is_skipped(&f, "0.4.0"));
+        save_skipped(&f, "0.4.0");
+        assert!(is_skipped(&f, "0.4.0"));
+        assert!(!is_skipped(&f, "0.4.1"));
+        std::fs::remove_dir_all(d).unwrap();
     }
 
     #[test]
