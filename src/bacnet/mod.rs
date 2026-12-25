@@ -1,11 +1,13 @@
-// BACnet/IP Explorer: discover devices, list objects, read present values and any property.
+// BACnet/IP Explorer: discover devices, list objects, read any property, write present values.
 
 mod bac0;
 pub mod proto;
 #[cfg(test)]
 mod tests;
 
+use crate::i18n::{tr, trm};
 use crate::ui_util;
+use crate::write_box::WriteBox;
 use eframe::egui;
 use proto::*;
 use std::net::Ipv4Addr;
@@ -60,6 +62,10 @@ enum Cmd {
     ReadObjects(Device),
     Refresh(Device, Vec<ObjectId>),
     ReadProp { dev: Device, obj: ObjectId, prop: u32, index: Option<u32> },
+    /// Reads what the write dialog shows about an object.
+    Point(Device, ObjectId),
+    /// Writes the present value; None releases the priority.
+    Write { dev: Device, obj: ObjectId, value: Option<String>, priority: u8 },
 }
 
 enum Evt {
@@ -74,6 +80,63 @@ enum Evt {
     /// Broadcast address and label of each local IPv4 subnet.
     Subnets(Vec<(Ipv4Addr, String)>),
     Prop(Result<String, String>),
+    /// The object as it is now, and the priorities in use.
+    Point(u32, Result<ObjRow, String>, String),
+    Written(u32, ObjectId, Result<(), String>),
+}
+
+/// Open "write a value" dialog.
+struct PointDlg {
+    dev: Device,
+    row: ObjRow,
+    priorities: String,
+    priority: u8,
+    input: WriteBox,
+}
+
+/// Names of the priorities that the BACnet standard assigns.
+const PRIORITIES: [&str; 16] = [
+    "Manual life safety", "Automatic life safety", "", "", "Critical equipment", "Minimum on/off", "", "Manual operator", "", "", "",
+    "", "", "", "", "Lowest",
+];
+
+fn priority_label(p: u8) -> String {
+    match PRIORITIES[p as usize - 1] {
+        "" => p.to_string(),
+        n => format!("{p} — {}", tr(n)),
+    }
+}
+
+/// The priorities in use, e.g. "8 = active, 16 = inactive".
+fn priorities_text(kind: u16, r: Result<Vec<Value>, BacError>) -> String {
+    match r {
+        Ok(v) if v.len() == 16 => {
+            let used: Vec<String> = (1..)
+                .zip(&v)
+                .filter(|(_, x)| **x != Value::Null)
+                .map(|(p, x)| format!("{p} = {}", format_value(kind, PROP_PRESENT_VALUE, std::slice::from_ref(x))))
+                .collect();
+            if used.is_empty() { "none".into() } else { used.join(", ") }
+        }
+        Ok(v) => format_value(kind, PROP_PRIORITY_ARRAY, &v),
+        Err(BacError::Error { class: 2, .. }) => "This object has no priorities".into(),
+        Err(e) => e.to_string(),
+    }
+}
+
+pub fn write_value(c: &mut dyn Bus, dev: &Device, obj: ObjectId, value: Option<&str>, priority: u8) -> Result<(), String> {
+    let v = match value {
+        None => Value::Null,
+        Some(text) => {
+            let current = match c.read_property(dev, obj, PROP_PRESENT_VALUE, None) {
+                Ok(v) => v,
+                Err(BacError::Error { .. }) => Vec::new(),
+                Err(e) => return Err(e.to_string()),
+            };
+            value_from_text(obj.kind, &current, text)?
+        }
+    };
+    c.write_property(dev, obj, PROP_PRESENT_VALUE, &enc_value(&v)?, priority).map_err(|e| e.to_string())
 }
 
 /// Reads name / present value / units / status of one object, preferring ReadPropertyMultiple.
@@ -167,6 +230,14 @@ fn worker(engine: Engine, cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Con
     };
     let mut bus = open(engine);
     let mut use_rpm = true;
+    let send_point = |c: &mut dyn Bus, dev: &Device, obj: ObjectId, use_rpm: &mut bool| {
+        let row = read_row(c, dev, obj, use_rpm).map_err(|e| e.to_string());
+        let priorities = match &row {
+            Ok(_) => priorities_text(obj.kind, c.read_property(dev, obj, PROP_PRIORITY_ARRAY, None)),
+            Err(_) => String::new(),
+        };
+        send(Evt::Point(dev.instance, row, priorities));
+    };
     let device_name = |c: &mut dyn Bus, d: &Device| {
         c.read_property(d, ObjectId::new(OBJ_DEVICE, d.instance), PROP_OBJECT_NAME, None)
             .map(|v| format_value(OBJ_DEVICE, PROP_OBJECT_NAME, &v))
@@ -185,6 +256,8 @@ fn worker(engine: Engine, cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Con
                 Cmd::ReadObjects(d) => send(Evt::Objects(d.instance, Err(e()))),
                 Cmd::Refresh(d, _) => send(Evt::Values(d.instance, Vec::new(), Some(e()))),
                 Cmd::ReadProp { .. } => send(Evt::Prop(Err(e()))),
+                Cmd::Point(d, _) => send(Evt::Point(d.instance, Err(e()), String::new())),
+                Cmd::Write { dev, obj, .. } => send(Evt::Written(dev.instance, obj, Err(e()))),
                 Cmd::Timing(..) | Cmd::Engine(_) => {}
             }
             continue;
@@ -272,6 +345,15 @@ fn worker(engine: Engine, cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Con
                 let r = c.read_property(&dev, obj, prop, index).map(|v| format_value(obj.kind, prop, &v)).map_err(|e| e.to_string());
                 send(Evt::Prop(r));
             }
+            Cmd::Point(dev, obj) => send_point(c, &dev, obj, &mut use_rpm),
+            Cmd::Write { dev, obj, value, priority } => {
+                let r = write_value(c, &dev, obj, value.as_deref(), priority);
+                let ok = r.is_ok();
+                send(Evt::Written(dev.instance, obj, r));
+                if ok {
+                    send_point(c, &dev, obj, &mut use_rpm);
+                }
+            }
         }
     }
 }
@@ -312,6 +394,9 @@ pub struct BacnetTool {
     m_use_index: bool,
     m_index: u32,
     m_result: String,
+    write: Option<PointDlg>,
+    /// Kept for the next object.
+    write_priority: u8,
     status: String,
     is_err: bool,
 }
@@ -371,6 +456,8 @@ impl BacnetTool {
             m_use_index: false,
             m_index: 0,
             m_result: String::new(),
+            write: None,
+            write_priority: 8,
             status: "Press Who-Is to discover BACnet/IP devices (UDP 47808)".into(),
             is_err: false,
         }
@@ -472,6 +559,29 @@ impl BacnetTool {
                     }
                 }
                 Evt::Subnets(list) => self.subnets = list,
+                Evt::Point(inst, r, priorities) => match r {
+                    Ok(row) => {
+                        if self.objects_of == Some(inst) {
+                            if let Some(o) = self.objects.iter_mut().find(|o| o.id == row.id) {
+                                *o = row.clone();
+                            }
+                        }
+                        if let Some(w) = self.write.as_mut().filter(|w| w.dev.instance == inst && w.row.id == row.id) {
+                            w.priorities = priorities;
+                            w.row = row;
+                        }
+                    }
+                    Err(e) => self.set_status(format!("Device {inst}: {e}"), true),
+                },
+                Evt::Written(inst, obj, r) => {
+                    match &r {
+                        Ok(()) => self.set_status(format!("Written: {obj}"), false),
+                        Err(e) => self.set_status(format!("Cannot write {obj}: {e}"), true),
+                    }
+                    if let Some(w) = self.write.as_mut().filter(|w| w.dev.instance == inst && w.row.id == obj) {
+                        w.input.finish(r);
+                    }
+                }
                 Evt::Prop(r) => {
                     self.busy = false;
                     match r {
@@ -490,11 +600,11 @@ impl BacnetTool {
     }
 
     fn engine_row(&mut self, ui: &mut egui::Ui) {
-        ui.label("Engine:");
+        ui.label(tr("Engine:"));
         ui.add_enabled_ui(!self.busy && !self.refreshing, |ui| {
             let before = self.engine;
             for e in [Engine::Native, Engine::Bac0] {
-                ui.selectable_value(&mut self.engine, e, e.name());
+                ui.selectable_value(&mut self.engine, e, tr(e.name()));
             }
             if self.engine != before {
                 self.engine.save();
@@ -502,7 +612,7 @@ impl BacnetTool {
                 self.set_status(format!("BACnet engine: {}", self.engine.name()), false);
             }
             if self.engine == Engine::Bac0 && !self.bac0_installed {
-                let b = ui.button("⬇ Install BAC0").on_hover_text("Downloads BAC0 from PyPI into a private Python environment (needs Python 3.10+)");
+                let b = ui.button(tr("⬇ Install BAC0")).on_hover_text(tr("Downloads BAC0 from PyPI into a private Python environment (needs Python 3.10+)"));
                 if b.clicked() {
                     self.busy = true;
                     self.progress = None;
@@ -541,21 +651,21 @@ impl BacnetTool {
 
         egui::TopBottomPanel::top("bacnet_top").show(ctx, |ui| {
             ui.add_space(4.0);
-            ui_util::page_header(ui, "🏢", "BACnet/IP Explorer", "Discover devices, list objects and read properties (UDP 47808)");
+            ui_util::page_header(ui, "🏢", "BACnet/IP Explorer", "Discover devices, read and write objects (UDP 47808)");
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| self.engine_row(ui));
             ui.horizontal_wrapped(|ui| {
-                ui.label("Broadcast:");
+                ui.label(tr("Broadcast:"));
                 ui_util::text(ui, &mut self.bcast, 120.0);
-                egui::ComboBox::from_id_salt("bac_subnets").selected_text("Subnets").width(80.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.bcast, "255.255.255.255".to_string(), "255.255.255.255  (all, limited broadcast)");
+                egui::ComboBox::from_id_salt("bac_subnets").selected_text(tr("Subnets")).width(80.0).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.bcast, "255.255.255.255".to_string(), tr("255.255.255.255  (all, limited broadcast)"));
                     for (b, label) in &self.subnets {
                         ui.selectable_value(&mut self.bcast, b.to_string(), format!("{b}  ({label})"));
                     }
                 });
-                ui.label("Wait:");
+                ui.label(tr("Wait:"));
                 ui.add(egui::DragValue::new(&mut self.wait_ms).range(500..=30000).suffix(" ms"));
-                ui.checkbox(&mut self.use_range, "Range");
+                ui.checkbox(&mut self.use_range, tr("Range"));
                 ui.add_enabled_ui(self.use_range, |ui| {
                     ui.add(egui::DragValue::new(&mut self.range.0).range(0..=WILDCARD_INSTANCE));
                     ui.label("–");
@@ -574,19 +684,19 @@ impl BacnetTool {
                 });
             });
             ui.horizontal_wrapped(|ui| {
-                ui.label("Add by IP:");
-                ui_util::text(ui, &mut self.add_ip, 120.0).on_hover_text("IP or IP:port of a BACnet/IP device");
+                ui.label(tr("Add by IP:"));
+                ui_util::text(ui, &mut self.add_ip, 120.0).on_hover_text(tr("IP or IP:port of a BACnet/IP device"));
                 ui.add_enabled_ui(!self.busy && !self.add_ip.trim().is_empty(), |ui| {
-                    if ui.button("Add").clicked() {
+                    if ui.button(tr("Add")).clicked() {
                         self.send(Cmd::AddByIp(self.add_ip.clone()), "Reading device object ...");
                     }
                 });
-                ui.label("Timeout:");
+                ui.label(tr("Timeout:"));
                 ui.add(egui::DragValue::new(&mut self.timeout_ms).range(200..=30000).suffix(" ms"));
-                ui.label("Retries:");
+                ui.label(tr("Retries:"));
                 ui.add(egui::DragValue::new(&mut self.retries).range(0..=5));
                 if let Some(p) = self.local_port {
-                    ui.label(format!("Local UDP port: {p}"));
+                    ui.label(trm(&format!("Local UDP port: {p}")));
                 }
                 if self.busy {
                     ui_util::spinner(ui, 20.0);
@@ -597,8 +707,8 @@ impl BacnetTool {
 
         egui::SidePanel::left("bacnet_devices").resizable(true).default_width(270.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.strong("Devices");
-                if ui.small_button("Clear").clicked() {
+                ui.strong(tr("Devices"));
+                if ui.small_button(tr("Clear")).clicked() {
                     self.devices.clear();
                     self.selected_dev = None;
                 }
@@ -634,7 +744,7 @@ impl BacnetTool {
         egui::TopBottomPanel::bottom("bacnet_manual").show(ctx, |ui| {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.strong("ReadProperty:");
+                ui.strong(tr("ReadProperty:"));
                 egui::ComboBox::from_id_salt("bac_m_type").selected_text(object_type_name(self.m_type)).width(150.0).show_ui(
                     ui,
                     |ui| {
@@ -643,7 +753,7 @@ impl BacnetTool {
                         }
                     },
                 );
-                ui.add(egui::DragValue::new(&mut self.m_inst).range(0..=WILDCARD_INSTANCE)).on_hover_text("Instance");
+                ui.add(egui::DragValue::new(&mut self.m_inst).range(0..=WILDCARD_INSTANCE)).on_hover_text(tr("Instance"));
                 egui::ComboBox::from_id_salt("bac_m_prop").selected_text(property_name(self.m_prop)).width(170.0).show_ui(
                     ui,
                     |ui| {
@@ -652,12 +762,12 @@ impl BacnetTool {
                         }
                     },
                 );
-                ui.add(egui::DragValue::new(&mut self.m_prop).range(0..=4_194_303)).on_hover_text("Property ID");
-                ui.checkbox(&mut self.m_use_index, "Index");
+                ui.add(egui::DragValue::new(&mut self.m_prop).range(0..=4_194_303)).on_hover_text(tr("Property ID"));
+                ui.checkbox(&mut self.m_use_index, tr("Index"));
                 ui.add_enabled(self.m_use_index, egui::DragValue::new(&mut self.m_index));
                 let dev = self.device();
                 ui.add_enabled_ui(!self.busy && dev.is_some(), |ui| {
-                    if ui.button("Read").clicked() {
+                    if ui.button(tr("Read")).clicked() {
                         if let Some(dev) = dev {
                             let c = Cmd::ReadProp {
                                 dev,
@@ -671,7 +781,7 @@ impl BacnetTool {
                 });
             });
             ui.horizontal(|ui| {
-                ui.label("Result:");
+                ui.label(tr("Result:"));
                 ui.add(egui::TextEdit::multiline(&mut self.m_result).desired_rows(2).desired_width(f32::INFINITY));
             });
             ui.add_space(2.0);
@@ -681,22 +791,28 @@ impl BacnetTool {
             ui.horizontal_wrapped(|ui| {
                 let dev = self.device();
                 ui.add_enabled_ui(!self.busy && dev.is_some(), |ui| {
-                    if ui.button("📋 Read objects").on_hover_text("Or double-click a device").clicked() {
+                    if ui.button(tr("📋 Read objects")).on_hover_text(tr("Or double-click a device")).clicked() {
                         if let Some(d) = dev {
                             self.send(Cmd::ReadObjects(d), "Reading object list ...");
                         }
                     }
                 });
                 ui.add_enabled_ui(!self.busy && !self.refreshing && !self.objects.is_empty(), |ui| {
-                    if ui.button("⟳ Refresh").clicked() {
+                    if ui.button(tr("⟳ Refresh")).clicked() {
                         self.start_refresh();
                     }
                 });
-                ui.checkbox(&mut self.auto, "Auto refresh every");
+                let point = self.selected_obj.and_then(|r| self.visible_objects().get(r).copied());
+                ui.add_enabled_ui(!self.busy && point.is_some(), |ui| {
+                    if ui.button(tr("✏ Write...")).on_hover_text(tr("Or double-click an object")).clicked() {
+                        self.open_write(point.unwrap());
+                    }
+                });
+                ui.checkbox(&mut self.auto, tr("Auto refresh every"));
                 ui.add(egui::DragValue::new(&mut self.auto_ms).range(1000..=3_600_000).suffix(" ms"));
-                ui.label("Filter:");
+                ui.label(tr("Filter:"));
                 ui_util::text(ui, &mut self.filter, 120.0);
-                if ui.button("Copy CSV").clicked() {
+                if ui.button(tr("Copy CSV")).clicked() {
                     let mut s = ui_util::csv_row(&["Object", "Name", "Present Value", "Units", "Status"]);
                     for o in &self.objects {
                         s += &ui_util::csv_row(&[o.id.to_string(), o.name.clone(), o.value.clone(), o.units.clone(), o.status.clone()]);
@@ -704,7 +820,7 @@ impl BacnetTool {
                     ui.ctx().copy_text(s);
                 }
                 if let Some(inst) = self.objects_of {
-                    ui.label(format!("Device {inst}"));
+                    ui.label(trm(&format!("Device {inst}")));
                 }
             });
             if self.busy {
@@ -743,13 +859,93 @@ impl BacnetTool {
                 let id = self.objects[vis[r]].id;
                 self.m_type = id.kind;
                 self.m_inst = id.instance;
+                if !self.busy {
+                    self.open_write(vis[r]);
+                }
             }
         });
+        self.write_window(ctx);
+    }
+
+    /// The device whose objects are in the table.
+    fn objects_device(&self) -> Option<Device> {
+        self.devices.iter().find(|d| Some(d.0.instance) == self.objects_of).map(|d| d.0.clone())
+    }
+
+    fn open_write(&mut self, i: usize) {
+        let row = self.objects[i].clone();
+        let Some(dev) = self.objects_device().filter(|_| has_present_value(row.id.kind)) else { return };
+        let _ = self.cmd.send(Cmd::Timing(Duration::from_millis(self.timeout_ms), self.retries));
+        let _ = self.cmd.send(Cmd::Point(dev.clone(), row.id));
+        let input = WriteBox {
+            on: (3..=5).contains(&row.id.kind).then_some(row.value != "active"),
+            text: row.value.clone(),
+            ..Default::default()
+        };
+        self.write = Some(PointDlg { dev, row, priorities: "...".into(), priority: self.write_priority, input });
+    }
+
+    fn write_window(&mut self, ctx: &egui::Context) {
+        let ready = !self.busy;
+        let Some(w) = self.write.as_mut() else { return };
+        let (mut open, mut send) = (true, None);
+        egui::Window::new(tr("Write a value"))
+            .id(egui::Id::new("bac_write"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                egui::Grid::new("bac_write_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                    ui.label(tr("Object:"));
+                    ui.strong(format!("{}  {}", w.row.id, w.row.name));
+                    ui.end_row();
+                    ui.label(tr("Value now:"));
+                    ui.label(format!("{} {}", w.row.value, w.row.units));
+                    ui.end_row();
+                    ui.label(tr("Priorities in use:"));
+                    ui.add(egui::Label::new(trm(&w.priorities)).wrap());
+                    ui.end_row();
+                    ui.label(tr("New value:"));
+                    w.input.value_ui(ui);
+                    ui.end_row();
+                    ui.label(tr("Priority:"));
+                    egui::ComboBox::from_id_salt("bac_priority").selected_text(priority_label(w.priority)).width(220.0).show_ui(ui, |ui| {
+                        for p in 1..=16 {
+                            ui.selectable_value(&mut w.priority, p, priority_label(p));
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.add_space(8.0);
+                ui.add_enabled_ui(ready && !w.input.busy, |ui| {
+                    ui.horizontal(|ui| {
+                        if ui_util::primary_button(ui, "Write").clicked() {
+                            send = Some(Some(w.input.value()));
+                        }
+                        let b = ui.button(tr("Release")).on_hover_text(tr("Removes the value at this priority, so that the controller decides again"));
+                        if b.clicked() {
+                            send = Some(None);
+                        }
+                    });
+                });
+                w.input.status_ui(ui);
+            });
+        self.write_priority = w.priority;
+        if let Some(value) = send {
+            w.input.start();
+            let c = Cmd::Write { dev: w.dev.clone(), obj: w.row.id, value, priority: w.priority };
+            let _ = self.cmd.send(Cmd::Timing(Duration::from_millis(self.timeout_ms), self.retries));
+            let _ = self.cmd.send(c);
+        }
+        if !open {
+            self.write = None;
+        }
     }
 
     /// Background value refresh: does not lock the other controls (unlike `send`).
     fn start_refresh(&mut self) {
-        if let Some(dev) = self.devices.iter().find(|d| Some(d.0.instance) == self.objects_of).map(|d| d.0.clone()) {
+        if let Some(dev) = self.objects_device() {
             let ids = self.visible_objects().into_iter().map(|i| self.objects[i].id).collect();
             let _ = self.cmd.send(Cmd::Timing(Duration::from_millis(self.timeout_ms), self.retries));
             let _ = self.cmd.send(Cmd::Refresh(dev, ids));

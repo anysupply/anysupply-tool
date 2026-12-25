@@ -2,6 +2,7 @@
 // Downloads go through the curl that ships with macOS and Windows 10+, so the
 // system's certificates and proxy variables apply.
 
+use crate::i18n::{tr, trm};
 use crate::ui_util::{data_dir, primary_button, ACCENT, OK};
 use eframe::egui::{self, RichText};
 use sha2::{Digest, Sha256};
@@ -336,7 +337,7 @@ impl Updater {
         }
         let mut open = true;
         let mut close = false;
-        egui::Window::new("Software update")
+        egui::Window::new(tr("Software update"))
             .id(egui::Id::new("software_update"))
             .open(&mut open)
             .collapsible(false)
@@ -344,35 +345,35 @@ impl Updater {
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.set_width(420.0);
-                ui.label(RichText::new(format!("Installed: v{}", env!("CARGO_PKG_VERSION"))).weak());
+                ui.label(RichText::new(trm(&format!("Installed: v{}", env!("CARGO_PKG_VERSION")))).weak());
                 ui.add_space(4.0);
                 match state {
                     State::Idle | State::Checking => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Checking for updates…");
+                            ui.label(tr("Checking for updates…"));
                         });
                     }
                     State::UpToDate => {
-                        ui.label(RichText::new("This is the latest version.").color(OK));
+                        ui.label(RichText::new(tr("This is the latest version.")).color(OK));
                     }
                     State::Available(r) => {
-                        ui.label(RichText::new(format!("Version {} is available", r.version)).strong().size(17.0).color(ACCENT));
+                        ui.label(RichText::new(trm(&format!("Version {} is available", r.version))).strong().size(17.0).color(ACCENT));
                         if !r.notes.is_empty() {
                             ui.add_space(4.0);
-                            ui.label(RichText::new("What's new").strong());
+                            ui.label(RichText::new(tr("What's new")).strong());
                             egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| ui.label(&r.notes));
                         }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {
-                            let skip = ui.button("Cancel").on_hover_text("Do not show this version again");
+                            let skip = ui.button(tr("Cancel")).on_hover_text(tr("Do not show this version again"));
                             if skip.clicked() {
                                 if let Some(f) = skip_file() {
                                     save_skipped(&f, &r.version);
                                 }
                                 close = true;
                             }
-                            if ui.button("Remind me later").on_hover_text("Show this again the next time the program starts").clicked() {
+                            if ui.button(tr("Remind me later")).on_hover_text(tr("Show this again the next time the program starts")).clicked() {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -384,21 +385,21 @@ impl Updater {
                     }
                     State::Downloading(r, file) => {
                         let done = std::fs::metadata(&file).map_or(0, |m| m.len());
-                        ui.label(format!("Downloading version {}…", r.version));
+                        ui.label(trm(&format!("Downloading version {}…", r.version)));
                         ui.add(egui::ProgressBar::new(done as f32 / r.size.max(1) as f32).show_percentage());
                         ctx.request_repaint_after(Duration::from_millis(200));
                     }
                     State::Installing => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            ui.label("Installing…");
+                            ui.label(tr("Installing…"));
                         });
                     }
                     State::Installed(v) => {
-                        ui.label(RichText::new(format!("Version {v} is installed.")).color(OK));
-                        ui.label("It is used from the next start. Restarting closes open connections.");
+                        ui.label(RichText::new(trm(&format!("Version {v} is installed."))).color(OK));
+                        ui.label(tr("It is used from the next start. Restarting closes open connections."));
                         ui.add_space(6.0);
-                        if ui.button("Restart now").clicked() {
+                        if ui.button(tr("Restart now")).clicked() {
                             match self.restart() {
                                 Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                                 Err(e) => Self::set(&self.state, ctx, State::Failed(e)),
@@ -406,9 +407,9 @@ impl Updater {
                         }
                     }
                     State::Failed(e) => {
-                        ui.colored_label(ui.visuals().error_fg_color, e);
+                        ui.colored_label(ui.visuals().error_fg_color, trm(&e));
                         ui.add_space(6.0);
-                        if ui.button("Try again").clicked() {
+                        if ui.button(tr("Try again")).clicked() {
                             self.start_check(false);
                         }
                     }

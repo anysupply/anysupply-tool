@@ -1,5 +1,6 @@
 // Shared look & feel: theme, animated loading widgets, toasts, tables and empty states.
 
+use crate::i18n::{tr, trm};
 use eframe::egui::{self, Color32, Id, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Vec2};
 
 // ---------------------------------------------------------------- palette
@@ -219,7 +220,7 @@ pub fn loading_state(ui: &mut egui::Ui, text: &str, progress: Option<f32>) {
         ui.add_space((ui.available_height() * 0.28).max(20.0));
         spinner(ui, 46.0);
         ui.add_space(12.0);
-        ui.label(RichText::new(format!("{}{dots}", text.trim_end_matches('.'))).size(16.0));
+        ui.label(RichText::new(format!("{}{dots}", trm(text).trim_end_matches('.'))).size(16.0));
         if let Some(f) = progress {
             ui.add_space(6.0);
             progress_bar(ui, 260.0, Some(f));
@@ -236,8 +237,8 @@ pub fn empty_state(ui: &mut egui::Ui, icon: &str, title: &str, hint: &str) {
         ui.add_space((ui.available_height() * 0.25).max(16.0) + (1.0 - a) * 12.0);
         ui.label(RichText::new(icon).size(42.0));
         ui.add_space(6.0);
-        ui.label(RichText::new(title).size(17.0).strong());
-        ui.label(RichText::new(hint).weak());
+        ui.label(RichText::new(tr(title)).size(17.0).strong());
+        ui.label(RichText::new(tr(hint)).weak());
     });
 }
 
@@ -263,14 +264,14 @@ pub fn status_pill(ui: &mut egui::Ui, color: Color32, text: &str, pulse: bool) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 pulse_dot(ui, color, pulse);
-                ui.label(RichText::new(text).color(color).strong());
+                ui.label(RichText::new(tr(text)).color(color).strong());
             });
         });
 }
 
 /// Accent colored button for the main action of a screen.
 pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    let btn = egui::Button::new(RichText::new(text).color(Color32::WHITE).strong())
+    let btn = egui::Button::new(RichText::new(trm(text)).color(Color32::WHITE).strong())
         .fill(if ui.is_enabled() { ACCENT } else { ACCENT.gamma_multiply(0.4) })
         .min_size(Vec2::new(0.0, 28.0));
     ui.add(btn)
@@ -294,7 +295,7 @@ pub fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.label(RichText::new(title).heading().strong());
-            ui.label(RichText::new(subtitle).small().weak());
+            ui.label(RichText::new(tr(subtitle)).small().weak());
         });
     });
 }
@@ -360,7 +361,7 @@ pub fn show_toasts(ctx: &egui::Context) {
                         ui.set_width(320.0);
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(icon).color(color).size(18.0));
-                            ui.add(egui::Label::new(&x.text).wrap());
+                            ui.add(egui::Label::new(trm(&x.text)).wrap());
                         });
                         // Remaining-life bar.
                         let r = ui.max_rect();
@@ -414,7 +415,7 @@ pub fn status_bar(ctx: &egui::Context, id: &str, msg: &str, is_err: bool, busy: 
                     ui.label(RichText::new("✔").color(OK));
                 }
                 let color = if is_err { ERR } else { ui.visuals().text_color() };
-                ui.add(egui::Label::new(RichText::new(msg).color(color)).truncate());
+                ui.add(egui::Label::new(RichText::new(trm(msg)).color(color)).truncate());
             });
             if busy {
                 let r = ui.max_rect();
@@ -451,7 +452,7 @@ pub fn table(
         let hdr_bg = ui.painter().add(Shape::Noop);
         let hdr = ui.horizontal(|ui| {
             for (i, (name, _)) in cols.iter().enumerate() {
-                ui.add_sized([w[i], row_h], egui::Label::new(RichText::new(*name).strong().small()).truncate());
+                ui.add_sized([w[i], row_h], egui::Label::new(RichText::new(tr(name)).strong().small()).truncate());
             }
         });
         let hr = Rect::from_min_size(hdr.response.rect.min, Vec2::new(ui.max_rect().width(), row_h));

@@ -1,13 +1,15 @@
 // OPC UA Client: connect (None / Sign / SignAndEncrypt, anonymous or user/password),
-// browse the address space, read node attributes and poll a watch list.
+// browse the address space, read node attributes, poll a watch list and write values.
 
+use crate::i18n::{tr, trm};
 use crate::ui_util;
+use crate::write_box::{invalid, parse, parse_bool, parse_float, WriteBox};
 use eframe::egui;
 use opcua::client::{ClientBuilder, IdentityToken, Password, Session};
 use opcua::types::{
-    AttributeId, BrowseDescription, BrowseDirection, BrowseResultMask, DataValue, EndpointDescription,
-    MessageSecurityMode, NodeClass, NodeId, NumericRange, ObjectId, QualifiedName, ReadValueId, ReferenceTypeId,
-    StatusCode, TimestampsToReturn, Variant,
+    AttributeId, BrowseDescription, BrowseDirection, BrowseResultMask, DataValue, DateTime, EndpointDescription,
+    LocalizedText, MessageSecurityMode, NodeClass, NodeId, NumericRange, ObjectId, QualifiedName, ReadValueId, ReferenceTypeId,
+    StatusCode, TimestampsToReturn, Variant, WriteValue,
 };
 use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
@@ -64,6 +66,9 @@ pub enum Cmd {
     Browse(NodeId),
     Read(Vec<NodeId>),
     Attributes(NodeId),
+    /// Reads the value and its type for the write dialog.
+    Point(NodeId),
+    Write(NodeId, String),
 }
 
 pub enum Evt {
@@ -73,6 +78,8 @@ pub enum Evt {
     Browsed(NodeId, Result<Vec<Child>, String>),
     Values(Result<Vec<(NodeId, ValueText)>, String>),
     Attributes(NodeId, Result<Vec<(String, String)>, String>),
+    Point(NodeId, Result<ValueText, String>),
+    Written(NodeId, Result<(), String>),
 }
 
 fn pki_dir() -> std::path::PathBuf {
@@ -238,6 +245,67 @@ async fn read_values(s: &Session, nodes: &[NodeId]) -> Result<Vec<(NodeId, Value
         }
     }
     Ok(out)
+}
+
+/// The value of a node with the name of the type to write, also when there is no value yet.
+async fn read_point(s: &Session, node: &NodeId) -> Result<(ValueText, Option<Variant>), String> {
+    let ids = [read_id(node, AttributeId::Value), read_id(node, AttributeId::DataType)];
+    let mut r = s.read(&ids, TimestampsToReturn::Both, 0.0).await.map_err(|e| e.to_string())?.into_iter();
+    let (Some(value), Some(dtype)) = (r.next(), r.next()) else { return Err("The server sent no value".into()) };
+    let mut text = format_value(&value);
+    if matches!(value.value, None | Some(Variant::Empty)) {
+        text.vtype = match &dtype.value {
+            Some(Variant::NodeId(id)) => data_type_name(id),
+            _ => return Err(text.status),
+        };
+    }
+    Ok((text, value.value))
+}
+
+const NOT_WRITABLE: &str = "Values of this type cannot be written with this tool";
+
+/// The value to write for what the user typed; servers only accept the exact type.
+fn variant_from_text(vtype: &str, current: Option<&Variant>, text: &str) -> Result<Variant, String> {
+    Ok(match vtype {
+        "Boolean" => parse_bool(text, vtype)?.into(),
+        "SByte" => parse::<i8>(text, vtype)?.into(),
+        "Byte" => parse::<u8>(text, vtype)?.into(),
+        "Int16" => parse::<i16>(text, vtype)?.into(),
+        "UInt16" => parse::<u16>(text, vtype)?.into(),
+        "Int32" | "Enumeration" => parse::<i32>(text, vtype)?.into(),
+        "UInt32" => parse::<u32>(text, vtype)?.into(),
+        "Int64" => parse::<i64>(text, vtype)?.into(),
+        "UInt64" => parse::<u64>(text, vtype)?.into(),
+        "Float" => parse_float::<f32>(text, vtype)?.into(),
+        "Double" => parse_float::<f64>(text, vtype)?.into(),
+        "String" => Variant::from(text),
+        "LocalizedText" => {
+            let mut t = LocalizedText::from(text);
+            if let Some(Variant::LocalizedText(old)) = current {
+                t.locale = old.locale.clone();
+            }
+            t.into()
+        }
+        "DateTime" => DateTime::parse_from_rfc3339(text.trim()).map_err(|_| invalid(text, vtype))?.into(),
+        _ => return Err(NOT_WRITABLE.into()),
+    })
+}
+
+async fn write_value(s: &Session, node: &NodeId, text: &str) -> Result<(), String> {
+    let (now, current) = read_point(s, node).await?;
+    let value = variant_from_text(&now.vtype, current.as_ref(), text)?;
+    let w = WriteValue {
+        node_id: node.clone(),
+        attribute_id: AttributeId::Value as u32,
+        index_range: NumericRange::None,
+        // Many servers refuse a status or timestamps sent with the value.
+        value: DataValue::value_only(value),
+    };
+    match s.write(&[w]).await.map_err(|e| e.to_string())?.first() {
+        Some(r) if r.is_good() => Ok(()),
+        Some(r) => Err(r.to_string()),
+        None => Err("The server sent no value".into()),
+    }
 }
 
 async fn read_attributes(s: &Session, node: &NodeId) -> Result<Vec<(String, String)>, String> {
@@ -411,6 +479,24 @@ async fn run(mut rx: UnboundedReceiver<Cmd>, tx: Sender<Evt>, ctx: egui::Context
                 };
                 send(Evt::Attributes(node, r));
             }
+            Cmd::Point(node) => {
+                let r = match &conn {
+                    Some(c) => read_point(&c.session, &node).await.map(|p| p.0),
+                    None => Err("Not connected".into()),
+                };
+                send(Evt::Point(node, r));
+            }
+            Cmd::Write(node, text) => {
+                let r = match &conn {
+                    Some(c) => write_value(&c.session, &node, &text).await,
+                    None => Err("Not connected".into()),
+                };
+                let ok = r.is_ok();
+                send(Evt::Written(node.clone(), r));
+                if let (true, Some(c)) = (ok, &conn) {
+                    send(Evt::Point(node.clone(), read_point(&c.session, &node).await.map(|p| p.0)));
+                }
+            }
         }
     }
     if let Some(c) = conn {
@@ -435,6 +521,14 @@ pub fn spawn(ctx: egui::Context) -> (UnboundedSender<Cmd>, Receiver<Evt>) {
         })
         .expect("cannot start OPC UA thread");
     (cmd_tx, evt_rx)
+}
+
+/// Open "write a value" dialog.
+struct WriteDlg {
+    node: NodeId,
+    name: String,
+    now: Option<ValueText>,
+    input: WriteBox,
 }
 
 struct WatchRow {
@@ -464,6 +558,7 @@ pub struct OpcUaTool {
     add_node: String,
     watch: Vec<WatchRow>,
     watch_sel: Option<usize>,
+    write: Option<WriteDlg>,
     auto: bool,
     auto_ms: u64,
     next_auto: Instant,
@@ -496,6 +591,7 @@ impl OpcUaTool {
             add_node: "ns=2;s=".into(),
             watch: Vec::new(),
             watch_sel: None,
+            write: None,
             auto: true,
             auto_ms: 1000,
             next_auto: Instant::now(),
@@ -543,6 +639,7 @@ impl OpcUaTool {
                     self.reading = false;
                     self.connected = None;
                     self.pending.clear();
+                    self.write = None;
                     match reason {
                         Some(r) => self.set_status(r, true),
                         None => {
@@ -578,6 +675,35 @@ impl OpcUaTool {
                     }
                     Err(e) => self.set_status(format!("Read attributes: {e}"), true),
                 },
+                Evt::Point(node, r) => match r {
+                    Ok(v) => {
+                        for w in self.watch.iter_mut().filter(|w| w.node == node) {
+                            w.v = v.clone();
+                        }
+                        if let Some(w) = self.write.as_mut().filter(|w| w.node == node) {
+                            if w.now.is_none() {
+                                w.input.on = (v.vtype == "Boolean").then_some(v.value != "true");
+                                w.input.text = v.value.clone();
+                            }
+                            w.now = Some(v);
+                        }
+                    }
+                    Err(e) => {
+                        if let Some(w) = self.write.as_mut().filter(|w| w.node == node) {
+                            w.input.status = Some(Err(e.clone()));
+                        }
+                        self.set_status(format!("Read: {e}"), true);
+                    }
+                },
+                Evt::Written(node, r) => {
+                    match &r {
+                        Ok(()) => self.set_status(format!("Written: {node}"), false),
+                        Err(e) => self.set_status(format!("Cannot write {node}: {e}"), true),
+                    }
+                    if let Some(w) = self.write.as_mut().filter(|w| w.node == node) {
+                        w.input.finish(r);
+                    }
+                }
             }
         }
     }
@@ -591,6 +717,54 @@ impl OpcUaTool {
     fn select(&mut self, node: &NodeId) {
         self.selected = Some(node.clone());
         let _ = self.cmd.send(Cmd::Attributes(node.clone()));
+    }
+
+    fn open_write(&mut self, node: NodeId, name: String) {
+        let _ = self.cmd.send(Cmd::Point(node.clone()));
+        self.write = Some(WriteDlg { node, name, now: None, input: WriteBox::default() });
+    }
+
+    fn write_window(&mut self, ctx: &egui::Context) {
+        let connected = self.connected.is_some();
+        let Some(w) = self.write.as_mut() else { return };
+        let (mut open, mut send) = (true, false);
+        egui::Window::new(tr("Write a value"))
+            .id(egui::Id::new("opc_write"))
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(430.0);
+                egui::Grid::new("opc_write_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
+                    ui.label(tr("Name:"));
+                    ui.strong(&w.name);
+                    ui.end_row();
+                    ui.label(tr("NodeId:"));
+                    ui.add(egui::Label::new(w.node.to_string()).wrap());
+                    ui.end_row();
+                    let now = w.now.clone().unwrap_or_default();
+                    ui.label(tr("Type:"));
+                    ui.label(now.vtype);
+                    ui.end_row();
+                    ui.label(tr("Value now:"));
+                    ui.add(egui::Label::new(now.value).wrap());
+                    ui.end_row();
+                    ui.label(tr("New value:"));
+                    w.input.value_ui(ui);
+                    ui.end_row();
+                });
+                ui.add_space(8.0);
+                ui.add_enabled_ui(connected && w.now.is_some() && !w.input.busy, |ui| send = ui_util::primary_button(ui, "Write").clicked());
+                w.input.status_ui(ui);
+            });
+        if send {
+            let text = w.input.value();
+            w.input.start();
+            let _ = self.cmd.send(Cmd::Write(w.node.clone(), text));
+        }
+        if !open {
+            self.write = None;
+        }
     }
 
     fn add_watch(&mut self, node: NodeId, name: String) {
@@ -627,10 +801,10 @@ impl OpcUaTool {
                 ui_util::spinner(ui, 18.0);
             }
             Some(Err(e)) => {
-                ui.colored_label(ui_util::ERR, e);
+                ui.colored_label(ui_util::ERR, trm(&e));
             }
             Some(Ok(kids)) if kids.is_empty() => {
-                ui.weak("(empty)");
+                ui.weak(tr("(empty)"));
             }
             Some(Ok(kids)) => {
                 for c in kids.iter() {
@@ -686,16 +860,16 @@ impl OpcUaTool {
         ui_util::status_bar(ctx, "opc_status", &self.status, self.is_err, busy);
         egui::TopBottomPanel::top("opc_top").show(ctx, |ui| {
             ui.add_space(4.0);
-            ui_util::page_header(ui, "🏭", "OPC UA Client", "Browse the address space, read attributes and watch values");
+            ui_util::page_header(ui, "🏭", "OPC UA Client", "Browse the address space, watch and write values");
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                ui.label("Endpoint URL:");
+                ui.label(tr("Endpoint URL:"));
                 ui_util::text(ui, &mut self.url, 260.0);
-                if ui.button("Get Endpoints").clicked() {
+                if ui.button(tr("Get Endpoints")).clicked() {
                     let _ = self.cmd.send(Cmd::Endpoints(self.url.clone()));
                     self.set_status("Requesting endpoints ...", false);
                 }
-                ui.label("Security:");
+                ui.label(tr("Security:"));
                 egui::ComboBox::from_id_salt("opc_ep").selected_text(self.endpoint.label()).width(230.0).show_ui(ui, |ui| {
                     for e in self.endpoints.clone() {
                         let l = e.label();
@@ -704,15 +878,15 @@ impl OpcUaTool {
                 });
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.use_user, "User / password");
+                ui.checkbox(&mut self.use_user, tr("User / password"));
                 ui.add_enabled_ui(self.use_user, |ui| {
                     ui_util::text(ui, &mut self.user, 110.0);
                     ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(110.0));
                 });
-                ui.label("Timeout:");
+                ui.label(tr("Timeout:"));
                 ui.add(egui::DragValue::new(&mut self.timeout_ms).range(1000..=60000).suffix(" ms"));
                 if connected {
-                    if ui.button("Disconnect").clicked() {
+                    if ui.button(tr("Disconnect")).clicked() {
                         let _ = self.cmd.send(Cmd::Disconnect);
                     }
                     ui_util::status_pill(ui, ui_util::OK, "Connected", true);
@@ -732,8 +906,8 @@ impl OpcUaTool {
 
         egui::SidePanel::left("opc_tree").resizable(true).default_width(300.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.strong("Address space");
-                if connected && ui.small_button("⟳").on_hover_text("Reload tree").clicked() {
+                ui.strong(tr("Address space"));
+                if connected && ui.small_button("⟳").on_hover_text(tr("Reload tree")).clicked() {
                     self.children.clear();
                     self.pending.clear();
                 }
@@ -744,16 +918,16 @@ impl OpcUaTool {
                     let root = Child { node_id: ObjectId::ObjectsFolder.into(), name: "Objects".into(), class: NodeClass::Object };
                     self.tree_node(ui, &root);
                 } else {
-                    ui.weak("Not connected");
+                    ui.weak(tr("Not connected"));
                 }
             });
         });
 
         egui::TopBottomPanel::bottom("opc_attrs").resizable(true).default_height(170.0).show(ctx, |ui| {
             ui.horizontal(|ui| {
-                ui.strong("Attributes");
+                ui.strong(tr("Attributes"));
                 if let Some(n) = self.selected.clone() {
-                    if ui.small_button("➕ Add to watch").clicked() {
+                    if ui.small_button(tr("➕ Add to watch")).clicked() {
                         let name = self
                             .attrs
                             .iter()
@@ -761,6 +935,12 @@ impl OpcUaTool {
                             .map(|a| a.1.clone())
                             .unwrap_or_else(|| n.to_string());
                         self.add_watch(n.clone(), name);
+                    }
+                    let get = |k: &str| self.attrs.iter().find(|a| a.0 == k).map(|a| a.1.clone());
+                    let variable = self.attrs_of.as_ref() == Some(&n) && get("NodeClass").as_deref() == Some("Variable");
+                    let name = get("DisplayName").unwrap_or_default();
+                    if ui.add_enabled(connected && variable, egui::Button::new(tr("✏ Write...")).small()).clicked() {
+                        self.open_write(n.clone(), name);
                     }
                     if ui.small_button("⟳").clicked() {
                         self.select(&n);
@@ -782,11 +962,11 @@ impl OpcUaTool {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("Watch list");
-                ui.label("NodeId:");
-                let r = ui_util::text(ui, &mut self.add_node, 170.0).on_hover_text("e.g. ns=2;s=Channel1.Device1.Tag1 or ns=3;i=1001");
+                ui.strong(tr("Watch list"));
+                ui.label(tr("NodeId:"));
+                let r = ui_util::text(ui, &mut self.add_node, 170.0).on_hover_text(tr("e.g. ns=2;s=Channel1.Device1.Tag1 or ns=3;i=1001"));
                 let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button("Add").clicked() || enter {
+                if ui.button(tr("Add")).clicked() || enter {
                     match NodeId::from_str(self.add_node.trim()) {
                         Ok(n) => {
                             let name = n.to_string();
@@ -796,24 +976,30 @@ impl OpcUaTool {
                     }
                 }
                 ui.separator();
-                ui.checkbox(&mut self.auto, "Read every");
+                ui.checkbox(&mut self.auto, tr("Read every"));
                 ui.add(egui::DragValue::new(&mut self.auto_ms).range(100..=3_600_000).suffix(" ms"));
-                if ui.add_enabled(connected && !self.reading, egui::Button::new("Read now")).clicked() {
+                if ui.add_enabled(connected && !self.reading, egui::Button::new(tr("Read now"))).clicked() {
                     self.reading = true;
                     let _ = self.cmd.send(Cmd::Read(self.watch.iter().map(|w| w.node.clone()).collect()));
                 }
-                if ui.button("Remove").clicked() {
+                let row = self.watch_sel.and_then(|i| self.watch.get(i)).map(|w| (w.node.clone(), w.name.clone()));
+                let b = ui.add_enabled(connected && row.is_some(), egui::Button::new(tr("✏ Write...")));
+                if b.on_hover_text(tr("Or double-click a value")).clicked() {
+                    let (node, name) = row.unwrap();
+                    self.open_write(node, name);
+                }
+                if ui.button(tr("Remove")).clicked() {
                     if let Some(i) = self.watch_sel.take() {
                         if i < self.watch.len() {
                             self.watch.remove(i);
                         }
                     }
                 }
-                if ui.button("Clear").clicked() {
+                if ui.button(tr("Clear")).clicked() {
                     self.watch.clear();
                     self.watch_sel = None;
                 }
-                if ui.button("Copy CSV").clicked() {
+                if ui.button(tr("Copy CSV")).clicked() {
                     let mut s = ui_util::csv_row(&["Name", "NodeId", "Value", "Type", "Status", "Timestamp"]);
                     for w in &self.watch {
                         s += &ui_util::csv_row(&[
@@ -856,19 +1042,26 @@ impl OpcUaTool {
                 },
             );
             if let Some(r) = dbl {
-                let n = self.watch[r].node.clone();
+                let (n, name) = (self.watch[r].node.clone(), self.watch[r].name.clone());
                 self.select(&n);
+                if connected {
+                    self.open_write(n, name);
+                }
             }
         });
+        self.write_window(ctx);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use opcua::server::node_manager::memory::{simple_node_manager, SimpleNodeManager};
+    use opcua::server::address_space::VariableBuilder;
+    use opcua::server::diagnostics::NamespaceMetadata;
     use opcua::server::{ServerBuilder, ServerEndpoint, ServerUserToken, ANONYMOUS_USER_TOKEN_ID};
 
-    /// Starts a real OPC UA server (core namespace only) on a free local port.
+    /// Starts a real OPC UA server on a free local port, with some variables in namespace urn:points.
     fn start_server() -> u16 {
         let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
         std::thread::spawn(move || {
@@ -884,8 +1077,26 @@ mod tests {
                     .add_user_token("user1", ServerUserToken::user_pass("user1", "secret"))
                     .add_endpoint("none", ServerEndpoint::new_none("/", &tokens))
                     .discovery_urls(vec!["/".to_owned()])
+                    .with_node_manager(simple_node_manager(NamespaceMetadata { namespace_uri: "urn:points".into(), ..Default::default() }, "points"))
                     .build()
                     .unwrap();
+                let points = handle.node_managers().get_of_type::<SimpleNodeManager>().unwrap();
+                let ns = handle.get_namespace_index("urn:points").unwrap();
+                {
+                    let mut space = points.address_space().write();
+                    let folder: NodeId = ObjectId::ObjectsFolder.into();
+                    let mut add = |name: &str, value: Variant, writable: bool| {
+                        let dtype = value.scalar_type_id().unwrap();
+                        let b = VariableBuilder::new(&NodeId::new(ns, name), name, name).data_type(NodeId::new(0, dtype as u32)).value(value);
+                        let b = if writable { b.writable() } else { b };
+                        b.organized_by(folder.clone()).insert(&mut *space);
+                    };
+                    add("Setpoint", 20.5f32.into(), true);
+                    add("Run", false.into(), true);
+                    add("Mode", 1u16.into(), true);
+                    add("Label", Variant::from("a"), true);
+                    add("Fixed", 1i32.into(), false);
+                }
                 let _keep = handle;
                 server.run().await.unwrap();
             });
@@ -965,6 +1176,48 @@ mod tests {
         connect(&tx, &rx, cfg(port, Some(("user1", "secret")))).expect("user/password connect");
         tx.send(Cmd::Disconnect).unwrap();
         assert!(matches!(next(&rx), Evt::Disconnected(None)));
+    }
+
+    #[test]
+    fn write_values_to_local_server() {
+        let port = start_server();
+        let (tx, rx) = spawn(egui::Context::default());
+        while connect(&tx, &rx, cfg(port, None)).is_err() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        // The namespace index is the last entry of NamespaceArray.
+        tx.send(Cmd::Point(NodeId::new(0, 2255))).unwrap();
+        let Evt::Point(_, Ok(v)) = next(&rx) else { panic!("read failed") };
+        let ns = v.value.split(", ").position(|n| n.contains("urn:points")).unwrap() as u16;
+        let write = |name: &str, text: &str| -> Result<(String, String), String> {
+            tx.send(Cmd::Write(NodeId::new(ns, name), text.into())).unwrap();
+            let Evt::Written(_, r) = next(&rx) else { panic!("unexpected event") };
+            r?;
+            let Evt::Point(_, v) = next(&rx) else { panic!("unexpected event") };
+            v.map(|v| (v.value, v.vtype))
+        };
+        let ok = |v: &str, t: &str| Ok((v.to_string(), t.to_string()));
+        assert_eq!(write("Setpoint", "22.25"), ok("22.25", "Float"));
+        assert_eq!(write("Run", "true"), ok("true", "Boolean"));
+        assert_eq!(write("Mode", "3"), ok("3", "UInt16"));
+        assert_eq!(write("Label", "ชั้น 2"), ok("ชั้น 2", "String"));
+        assert_eq!(write("Mode", "-1").unwrap_err(), "'-1' is not a valid UInt16 value");
+        assert!(write("Fixed", "2").unwrap_err().contains("BadNotWritable") || write("Fixed", "2").unwrap_err().contains("BadUserAccessDenied"));
+        assert!(write("Missing", "2").unwrap_err().contains("BadNodeIdUnknown"));
+    }
+
+    #[test]
+    fn values_to_write() {
+        for (t, text) in [("Boolean", "true"), ("SByte", "-5"), ("Int64", "-9000000000"), ("UInt64", "18446744073709551615"), ("Double", "0.1"), ("LocalizedText", "x")] {
+            let v = variant_from_text(t, None, text).unwrap();
+            assert_eq!((variant_text(&v), v.scalar_type_id().unwrap().to_string()), (text.to_string(), t.to_string()));
+        }
+        // A time can be edited in the form in which it is shown.
+        let time = variant_from_text("DateTime", None, "2026-12-25T10:00:00Z").unwrap();
+        assert_eq!(variant_from_text("DateTime", None, &variant_text(&time)).unwrap(), time);
+        for (t, text) in [("Byte", "256"), ("Float", "1e99"), ("Boolean", "x"), ("Structure", "1"), ("Int32[]", "1")] {
+            assert!(variant_from_text(t, None, text).is_err(), "{t}");
+        }
     }
 
     #[test]

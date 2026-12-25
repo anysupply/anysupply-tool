@@ -298,7 +298,8 @@ impl Bac0 {
         r
     }
 
-    fn read(&mut self, dev: &Device, mut m: Json) -> Result<Json, BacError> {
+    /// Sends a request for one device.
+    fn ask(&mut self, dev: &Device, mut m: Json) -> Result<Json, BacError> {
         m["address"] = json!(dev.addr.to_string());
         m["net"] = match &dev.net {
             Some((n, mac)) => json!([n, mac.iter().map(|b| format!("{b:02x}")).collect::<String>()]),
@@ -337,12 +338,12 @@ impl Bus for Bac0 {
     }
 
     fn read_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, index: Option<u32>) -> Result<Vec<Value>, BacError> {
-        let v = self.read(dev, json!({"op": "read", "object": [obj.kind, obj.instance], "prop": prop, "index": index}))?;
+        let v = self.ask(dev, json!({"op": "read", "object": [obj.kind, obj.instance], "prop": prop, "index": index}))?;
         parse_value(v.get("value"))
     }
 
     fn read_multiple(&mut self, dev: &Device, obj: ObjectId, props: &[u32]) -> Result<PropResults, BacError> {
-        let v = self.read(dev, json!({"op": "read_multiple", "object": [obj.kind, obj.instance], "props": props}))?;
+        let v = self.ask(dev, json!({"op": "read_multiple", "object": [obj.kind, obj.instance], "props": props}))?;
         let list = v.get("results").and_then(Json::as_array).ok_or_else(|| invalid("missing results"))?;
         list.iter()
             .map(|r| {
@@ -350,6 +351,12 @@ impl Bus for Bac0 {
                 Ok((prop, r.get("error").map_or_else(|| parse_value(r.get("value")), |e| Err(parse_error(e)))))
             })
             .collect()
+    }
+
+    fn write_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, value: &[u8], priority: u8) -> Result<(), BacError> {
+        let hex: String = value.iter().map(|b| format!("{b:02x}")).collect();
+        let m = json!({"op": "write", "object": [obj.kind, obj.instance], "prop": prop, "value": hex, "priority": priority});
+        self.ask(dev, m).map(|_| ())
     }
 }
 

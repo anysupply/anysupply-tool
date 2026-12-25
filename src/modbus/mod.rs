@@ -6,6 +6,7 @@ pub mod worker;
 #[cfg(test)]
 mod tests;
 
+use crate::i18n::{tr, trm};
 use eframe::egui::{self, Color32, RichText, Sense};
 use proto::{Request, Response};
 use std::collections::VecDeque;
@@ -565,33 +566,33 @@ impl ModbusPoll {
 
     /// Modbus Poll specific menus, added to the main menu bar.
     pub fn menus(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Connection", |ui| {
-            if ui.button("Connect...").clicked() {
+        ui.menu_button(tr("Connection"), |ui| {
+            if ui.button(tr("Connect...")).clicked() {
                 self.open_connection_dialog();
                 ui.close_menu();
             }
-            if ui.add_enabled(!self.want_connected, egui::Button::new("Quick Connect")).clicked() {
+            if ui.add_enabled(!self.want_connected, egui::Button::new(tr("Quick Connect"))).clicked() {
                 self.connect();
                 ui.close_menu();
             }
-            if ui.add_enabled(self.want_connected, egui::Button::new("Disconnect")).clicked() {
+            if ui.add_enabled(self.want_connected, egui::Button::new(tr("Disconnect"))).clicked() {
                 self.disconnect();
                 ui.close_menu();
             }
         });
-        ui.menu_button("Setup", |ui| {
-            if ui.button("Read/Write Definition...").clicked() {
+        ui.menu_button(tr("Setup"), |ui| {
+            if ui.button(tr("Read/Write Definition...")).clicked() {
                 self.def_edit = Some(DefDlg::new(self.def.clone(), self.plc));
                 ui.close_menu();
             }
-            if ui.button("Reset Counters").clicked() {
+            if ui.button(tr("Reset Counters")).clicked() {
                 self.tx_count = 0;
                 self.err_count = 0;
                 ui.close_menu();
             }
         });
-        ui.menu_button("Functions", |ui| {
-            if ui.button("Communication Traffic...").clicked() {
+        ui.menu_button(tr("Functions"), |ui| {
+            if ui.button(tr("Communication Traffic...")).clicked() {
                 self.show_traffic = true;
                 ui.close_menu();
             }
@@ -608,7 +609,7 @@ impl ModbusPoll {
                 }
             }
         });
-        ui.menu_button("Display", |ui| {
+        ui.menu_button(tr("Display"), |ui| {
             for f in Format::ALL {
                 if ui.radio(self.format == f, f.label()).clicked() {
                     self.format = f;
@@ -619,7 +620,7 @@ impl ModbusPoll {
                 }
             }
             ui.separator();
-            if ui.checkbox(&mut self.plc, "Modbus addresses (40001)").clicked() {
+            if ui.checkbox(&mut self.plc, tr("Modbus addresses (40001)")).clicked() {
                 ui.close_menu();
             }
         });
@@ -636,32 +637,12 @@ impl ModbusPoll {
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 if self.want_connected {
-                    if ui.button("⏹ Disconnect").clicked() {
+                    if ui.button(tr("⏹ Disconnect")).clicked() {
                         self.disconnect();
                     }
                 } else if crate::ui_util::primary_button(ui, "▶ Connect").clicked() {
                     self.connect();
                 }
-                if ui.button("Connection...").clicked() {
-                    self.open_connection_dialog();
-                }
-                if ui.button("Read/Write Definition...").clicked() {
-                    self.def_edit = Some(DefDlg::new(self.def.clone(), self.plc));
-                }
-                ui.separator();
-                ui.label("Format:");
-                egui::ComboBox::from_id_salt("mb_format")
-                    .selected_text(self.format.label())
-                    .show_ui(ui, |ui| {
-                        for f in Format::ALL {
-                            ui.selectable_value(&mut self.format, f, f.label());
-                        }
-                    });
-                ui.separator();
-                ui.toggle_value(&mut self.show_traffic, "Traffic");
-                ui.separator();
-                ui.label(RichText::new(self.conn.describe()).weak());
-                ui.separator();
                 if !self.want_connected {
                     crate::ui_util::status_pill(ui, Color32::GRAY, "Offline", false);
                 } else if !self.connected {
@@ -672,6 +653,28 @@ impl ModbusPoll {
                 } else {
                     crate::ui_util::status_pill(ui, GREEN, "Polling", true);
                 }
+                if ui.button(tr("Connection...")).clicked() {
+                    self.open_connection_dialog();
+                }
+                if ui.button(tr("Read/Write Definition...")).clicked() {
+                    self.def_edit = Some(DefDlg::new(self.def.clone(), self.plc));
+                }
+                if ui.button(tr("✏ Write...")).on_hover_text(tr("Or double-click a value")).clicked() {
+                    self.open_write(if matches!(self.def.fc, 1 | 2) { WriteKind::SingleCoil } else { WriteKind::SingleRegister });
+                }
+                ui.separator();
+                ui.label(tr("Format:"));
+                egui::ComboBox::from_id_salt("mb_format")
+                    .selected_text(self.format.label())
+                    .show_ui(ui, |ui| {
+                        for f in Format::ALL {
+                            ui.selectable_value(&mut self.format, f, f.label());
+                        }
+                    });
+                ui.separator();
+                ui.toggle_value(&mut self.show_traffic, tr("Traffic"));
+                ui.separator();
+                ui.label(RichText::new(self.conn.describe()).weak());
             });
             ui.add_space(2.0);
         });
@@ -694,7 +697,7 @@ impl ModbusPoll {
             } else {
                 (format!("Connected: {} — response {} ms", self.conn_desc, self.last_ms), GREEN)
             };
-            ui.label(RichText::new(text).color(color).strong());
+            ui.label(RichText::new(trm(&text)).color(color).strong());
             ui.separator();
 
             let clicked = self.values_grid(ui);
@@ -730,8 +733,8 @@ impl ModbusPoll {
         egui::ScrollArea::both().auto_shrink([false; 2]).show(ui, |ui| {
             egui::Grid::new("mb_values").striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
                 for _ in 0..cols {
-                    ui.label(RichText::new("Address").strong());
-                    ui.label(RichText::new("Value").strong());
+                    ui.label(RichText::new(tr("Address")).strong());
+                    ui.label(RichText::new(tr("Value")).strong());
                 }
                 ui.end_row();
                 for r in 0..rows {
@@ -753,7 +756,7 @@ impl ModbusPoll {
                                 ui.ctx().request_repaint();
                             }
                             if writable {
-                                let resp = resp.on_hover_text("Double-click to write");
+                                let resp = resp.on_hover_text(tr("Double-click to write"));
                                 if resp.double_clicked() {
                                     clicked = Some(i);
                                 }
@@ -801,13 +804,14 @@ impl ModbusPoll {
         let Some(c) = self.conn_edit.as_mut() else { return };
         let (mut open, mut ok, mut cancel, mut refresh) = (true, false, false, false);
         let ports = &self.ports;
-        egui::Window::new("Connection Setup")
+        egui::Window::new(tr("Connection Setup"))
+            .id(egui::Id::new("Connection Setup"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
                 egui::Grid::new("conn_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-                    ui.label("Connection:");
+                    ui.label(tr("Connection:"));
                     egui::ComboBox::from_id_salt("conn_mode")
                         .width(200.0)
                         .selected_text(c.mode.label())
@@ -819,23 +823,23 @@ impl ModbusPoll {
                     ui.end_row();
 
                     if c.mode == Mode::Rtu {
-                        ui.label("Serial port:");
+                        ui.label(tr("Serial port:"));
                         ui.horizontal(|ui| {
                             ui.add(egui::TextEdit::singleline(&mut c.serial_port).desired_width(90.0));
                             egui::ComboBox::from_id_salt("conn_ports")
                                 .width(90.0)
-                                .selected_text(if ports.is_empty() { "(none)" } else { "Select" })
+                                .selected_text(if ports.is_empty() { tr("(none)") } else { tr("Select") })
                                 .show_ui(ui, |ui| {
                                     for p in ports {
                                         ui.selectable_value(&mut c.serial_port, p.clone(), p);
                                     }
                                 });
-                            if ui.button("⟳").on_hover_text("Refresh port list").clicked() {
+                            if ui.button("⟳").on_hover_text(tr("Refresh port list")).clicked() {
                                 refresh = true;
                             }
                         });
                         ui.end_row();
-                        ui.label("Baud rate:");
+                        ui.label(tr("Baud rate:"));
                         egui::ComboBox::from_id_salt("conn_baud")
                             .selected_text(c.baud.to_string())
                             .show_ui(ui, |ui| {
@@ -844,45 +848,45 @@ impl ModbusPoll {
                                 }
                             });
                         ui.end_row();
-                        ui.label("Data bits:");
+                        ui.label(tr("Data bits:"));
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut c.data_bits, 7, "7");
                             ui.radio_value(&mut c.data_bits, 8, "8");
                         });
                         ui.end_row();
-                        ui.label("Parity:");
+                        ui.label(tr("Parity:"));
                         ui.horizontal(|ui| {
                             for p in ParityCfg::ALL {
                                 ui.radio_value(&mut c.parity, p, p.label());
                             }
                         });
                         ui.end_row();
-                        ui.label("Stop bits:");
+                        ui.label(tr("Stop bits:"));
                         ui.horizontal(|ui| {
                             ui.radio_value(&mut c.stop_bits, 1, "1");
                             ui.radio_value(&mut c.stop_bits, 2, "2");
                         });
                         ui.end_row();
                     } else {
-                        ui.label("IP address:");
+                        ui.label(tr("IP address:"));
                         ui.add(egui::TextEdit::singleline(&mut c.host).desired_width(200.0));
                         ui.end_row();
-                        ui.label("Server port:");
+                        ui.label(tr("Server port:"));
                         ui.add(egui::DragValue::new(&mut c.port).range(1..=65535));
                         ui.end_row();
                     }
 
-                    ui.label("Response timeout [ms]:");
+                    ui.label(tr("Response timeout [ms]:"));
                     ui.add(egui::DragValue::new(&mut c.timeout_ms).range(50..=60_000).speed(10));
                     ui.end_row();
-                    ui.label("Delay between polls [ms]:");
+                    ui.label(tr("Delay between polls [ms]:"));
                     ui.add(egui::DragValue::new(&mut c.delay_ms).range(0..=10_000).speed(1));
                     ui.end_row();
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ok = ui.add_sized([80.0, 24.0], egui::Button::new("OK")).clicked();
-                    cancel = ui.add_sized([80.0, 24.0], egui::Button::new("Cancel")).clicked();
+                    ok = ui.add_sized([80.0, 24.0], egui::Button::new(tr("OK"))).clicked();
+                    cancel = ui.add_sized([80.0, 24.0], egui::Button::new(tr("Cancel"))).clicked();
                 });
             });
         if refresh {
@@ -903,16 +907,17 @@ impl ModbusPoll {
         let Some(DefDlg { def: d, plc, addr_text }) = self.def_edit.as_mut() else { return };
         let (mut open, mut ok, mut cancel) = (true, false, false);
         let mut addr_ok = false;
-        egui::Window::new("Read/Write Definition")
+        egui::Window::new(tr("Read/Write Definition"))
+            .id(egui::Id::new("Read/Write Definition"))
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
             .show(ctx, |ui| {
                 egui::Grid::new("def_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-                    ui.label("Slave ID:");
+                    ui.label(tr("Slave ID:"));
                     ui.add(egui::DragValue::new(&mut d.unit).range(1..=247));
                     ui.end_row();
-                    ui.label("Function:");
+                    ui.label(tr("Function:"));
                     let cur = FUNCTIONS.iter().find(|f| f.0 == d.fc).map(|f| f.1).unwrap_or("");
                     let old_fc = d.fc;
                     egui::ComboBox::from_id_salt("def_fc").width(240.0).selected_text(cur).show_ui(ui, |ui| {
@@ -924,10 +929,10 @@ impl ModbusPoll {
                         *addr_text = short_address(*plc, d.fc, d.addr);
                     }
                     ui.end_row();
-                    ui.label("Address:");
+                    ui.label(tr("Address:"));
                     ui.horizontal(|ui| {
                         ui.add(egui::TextEdit::singleline(addr_text).desired_width(90.0));
-                        if ui.checkbox(plc, "First address is 1").on_hover_text("On: 1 is the first address, as in Niagara (modbus:1, 40001).\nOff: 0 is the first address.").changed() {
+                        if ui.checkbox(plc, tr("First address is 1")).on_hover_text(tr("On: 1 is the first address, as in Niagara (modbus:1, 40001).\nOff: 0 is the first address.")).changed() {
                             *addr_text = short_address(*plc, d.fc, d.addr);
                         }
                     });
@@ -939,27 +944,27 @@ impl ModbusPoll {
                     }
                     ui.label("");
                     match &parsed {
-                        Ok((fc, addr)) => ui.label(RichText::new(format!("Reads {} (sent as address {addr})", address_label(true, *fc, *addr))).small().weak()),
-                        Err(e) => ui.colored_label(RED, e),
+                        Ok((fc, addr)) => ui.label(RichText::new(trm(&format!("Reads {} (sent as address {addr})", address_label(true, *fc, *addr)))).small().weak()),
+                        Err(e) => ui.colored_label(RED, trm(e)),
                     };
                     addr_ok = parsed.is_ok();
                     ui.end_row();
                     let max_qty: u16 = if d.fc <= 2 { 2000 } else { 125 };
                     d.qty = d.qty.clamp(1, max_qty);
-                    ui.label("Quantity:");
+                    ui.label(tr("Quantity:"));
                     ui.add(egui::DragValue::new(&mut d.qty).range(1..=max_qty));
                     ui.end_row();
-                    ui.label("Scan rate [ms]:");
+                    ui.label(tr("Scan rate [ms]:"));
                     ui.add(egui::DragValue::new(&mut d.scan_ms).range(10..=3_600_000).speed(10));
                     ui.end_row();
                 });
                 if d.addr as u32 + d.qty as u32 > 65536 {
-                    ui.colored_label(RED, "Address + quantity exceeds 65535");
+                    ui.colored_label(RED, tr("Address + quantity exceeds 65535"));
                 }
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    ok = ui.add_enabled_ui(addr_ok, |ui| ui.add_sized([80.0, 24.0], egui::Button::new("OK")).clicked()).inner;
-                    cancel = ui.add_sized([80.0, 24.0], egui::Button::new("Cancel")).clicked();
+                    ok = ui.add_enabled_ui(addr_ok, |ui| ui.add_sized([80.0, 24.0], egui::Button::new(tr("OK"))).clicked()).inner;
+                    cancel = ui.add_sized([80.0, 24.0], egui::Button::new(tr("Cancel"))).clicked();
                 });
             });
         if ok {
@@ -984,15 +989,15 @@ impl ModbusPoll {
             .resizable(false)
             .show(ctx, |ui| {
                 egui::Grid::new("write_grid").num_columns(2).spacing([16.0, 6.0]).show(ui, |ui| {
-                    ui.label("Slave ID:");
+                    ui.label(tr("Slave ID:"));
                     ui.add(egui::DragValue::new(&mut w.unit).range(0..=247));
                     ui.end_row();
-                    ui.label("Address:");
+                    ui.label(tr("Address:"));
                     ui.add(egui::TextEdit::singleline(&mut w.addr_text).desired_width(90.0));
                     ui.end_row();
 
                     if matches!(w.kind, WriteKind::SingleRegister | WriteKind::MultipleRegisters) {
-                        ui.label("Format:");
+                        ui.label(tr("Format:"));
                         egui::ComboBox::from_id_salt("write_fmt").selected_text(w.format.label()).show_ui(ui, |ui| {
                             for f in Format::ALL {
                                 if w.kind == WriteKind::MultipleRegisters || !f.is32() {
@@ -1005,18 +1010,18 @@ impl ModbusPoll {
 
                     match w.kind {
                         WriteKind::SingleCoil => {
-                            ui.label("Value:");
+                            ui.label(tr("Value:"));
                             ui.horizontal(|ui| {
-                                ui.radio_value(&mut w.coil_on, true, "On");
-                                ui.radio_value(&mut w.coil_on, false, "Off");
+                                ui.radio_value(&mut w.coil_on, true, tr("On"));
+                                ui.radio_value(&mut w.coil_on, false, tr("Off"));
                             });
                         }
                         WriteKind::SingleRegister => {
-                            ui.label("Value:");
+                            ui.label(tr("Value:"));
                             ui.add(egui::TextEdit::singleline(&mut w.text).desired_width(200.0));
                         }
                         WriteKind::MultipleCoils => {
-                            ui.label("Values (0/1):");
+                            ui.label(tr("Values (0/1):"));
                             ui.add(
                                 egui::TextEdit::multiline(&mut w.text)
                                     .desired_rows(4)
@@ -1025,12 +1030,12 @@ impl ModbusPoll {
                             );
                         }
                         WriteKind::MultipleRegisters => {
-                            ui.label("Values:");
+                            ui.label(tr("Values:"));
                             ui.add(
                                 egui::TextEdit::multiline(&mut w.text)
                                     .desired_rows(4)
                                     .desired_width(260.0)
-                                    .hint_text("separated by space or comma"),
+                                    .hint_text(tr("separated by space or comma")),
                             );
                         }
                     }
@@ -1038,7 +1043,7 @@ impl ModbusPoll {
                 });
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.add_sized([80.0, 24.0], egui::Button::new("Send")).clicked() {
+                    if ui.add_sized([80.0, 24.0], egui::Button::new(tr("Send"))).clicked() {
                         match w.build() {
                             Ok(req) => {
                                 w.status = Some(Ok("Sending...".into()));
@@ -1049,10 +1054,10 @@ impl ModbusPoll {
                     }
                     match &w.status {
                         Some(Ok(s)) => {
-                            ui.colored_label(GREEN, s);
+                            ui.colored_label(GREEN, trm(s));
                         }
                         Some(Err(e)) => {
-                            ui.colored_label(RED, e);
+                            ui.colored_label(RED, trm(e));
                         }
                         None => {}
                     }
@@ -1071,24 +1076,25 @@ impl ModbusPoll {
             return;
         }
         let mut open = true;
-        egui::Window::new("Communication Traffic")
+        egui::Window::new(tr("Communication Traffic"))
+            .id(egui::Id::new("Communication Traffic"))
             .open(&mut open)
             .default_size([640.0, 320.0])
             .resizable(true)
             .show(ctx, |ui| {
                 ui.horizontal(|ui| {
-                    let label = if self.traffic_paused { "Continue" } else { "Stop" };
+                    let label = if self.traffic_paused { tr("Continue") } else { tr("Stop") };
                     if ui.button(label).clicked() {
                         self.traffic_paused = !self.traffic_paused;
                     }
-                    if ui.button("Clear").clicked() {
+                    if ui.button(tr("Clear")).clicked() {
                         self.traffic.clear();
                     }
-                    if ui.button("Copy").clicked() {
+                    if ui.button(tr("Copy")).clicked() {
                         let all: Vec<&str> = self.traffic.iter().map(|(_, l)| l.as_str()).collect();
                         ui.ctx().copy_text(all.join("\r\n"));
                     }
-                    ui.label(RichText::new(format!("{} lines", self.traffic.len())).weak());
+                    ui.label(RichText::new(trm(&format!("{} lines", self.traffic.len()))).weak());
                 });
                 ui.separator();
                 let row_h = ui.text_style_height(&egui::TextStyle::Monospace);

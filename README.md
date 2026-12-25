@@ -18,8 +18,8 @@
 |---|---|
 | Tools → IP Changer (TCP/IPv4) | เปลี่ยน IP / Subnet mask / Gateway / DNS เหมือนหน้าต่าง IPv4 Properties ของ Windows |
 | Tools → Modbus Poll | Modbus master สำหรับทดสอบอุปกรณ์ (RTU, Modbus TCP/IP, RTU over TCP/IP) |
-| Tools → BACnet/IP Explorer | ค้นหาอุปกรณ์ (Who-Is) อ่าน object list / present value / property ใดก็ได้ |
-| Tools → OPC UA Client | เชื่อมต่อ OPC UA server, browse tree, อ่าน attribute และค่าแบบ watch list |
+| Tools → BACnet/IP Explorer | ค้นหาอุปกรณ์ (Who-Is) อ่าน object list / present value / property ใดก็ได้ และเขียนค่า/สั่งงาน point |
+| Tools → OPC UA Client | เชื่อมต่อ OPC UA server, browse tree, อ่าน attribute และค่าแบบ watch list และเขียนค่า |
 | Tools → SNMP Browser | SNMP v1 / v2c: Get, Get Next, Walk |
 
 ## BACnet/IP Explorer
@@ -29,6 +29,7 @@
 - ดับเบิลคลิกอุปกรณ์เพื่ออ่าน object list พร้อมชื่อ, Present Value, Units, Status flags (ใช้ ReadPropertyMultiple ถ้าอุปกรณ์รองรับ ไม่งั้นใช้ ReadProperty)
 - รองรับอุปกรณ์หลัง BACnet router (MS/TP) ผ่าน SNET/DNET
 - แถวล่าง: ReadProperty อ่าน property ใดก็ได้ ระบุ index ได้
+- ดับเบิลคลิก object หรือกด ✏ Write... เพื่อเขียน present-value ที่ priority 1–16 (ค่าเริ่มต้น 8) และกด Release เพื่อคืน priority (เขียน NULL)
 - ใช้ UDP 47808 — ถ้ามีโปรแกรม BACnet อื่นเปิดอยู่จะใช้พอร์ตอื่นแทน (อาจไม่ได้รับ I-Am ที่เป็น broadcast)
 
 ### Engine: Built-in / BAC0 (Python)
@@ -46,12 +47,14 @@
   (โหมด secure จะสร้าง client certificate ไว้ที่ `%LOCALAPPDATA%\ANYSUPPLY Tool\pki` และ trust server certificate อัตโนมัติ)
 - Browse tree ทางซ้าย: คลิกเพื่อดู attributes, ดับเบิลคลิกตัวแปรเพื่อเพิ่มเข้า watch list
 - Watch list อ่านค่าทุก ๆ N ms (Value, Type, Status, Source time) หรือพิมพ์ NodeId เอง เช่น `ns=2;s=Channel1.Device1.Tag1`
+- ดับเบิลคลิกค่าใน Watch list หรือกด ✏ Write... เพื่อเขียนค่า (ชนิดพื้นฐาน ไม่รวม array และ structure)
 
 ## SNMP Browser
 
 - ใส่ IP, community, version แล้วกด Get / Get Next / Walk (v2c ใช้ GetBulk)
 - มี preset OID ที่ใช้บ่อย (system, ifTable, host resources, UPS-MIB)
 - Auto refresh อ่านค่าของทุก OID ในตารางซ้ำตามเวลาที่ตั้ง, Copy CSV ได้
+- ✏ Write... เขียนค่าด้วย SNMP Set โดยใช้ community สำหรับเขียนแยกจากที่ใช้อ่าน
 
 ## Modbus Poll
 
@@ -68,6 +71,13 @@
 
 ดับเบิลคลิกที่ค่าในตาราง (Coils หรือ Holding Registers) เพื่อเขียนค่าได้ทันที
 บรรทัดสถานะแสดง `Tx = … : Err = … : ID = … : F = … : SR = …ms` และข้อความ error เช่น Timeout Error / Illegal Data Address
+
+## ภาษาและวิธีใช้งาน
+
+- เลือกภาษาอังกฤษหรือไทยที่เมนู **Language / ภาษา** — โปรแกรมจำค่าไว้ใน `language.txt` ข้าง `theme.txt`
+- ชื่อเฉพาะของ protocol (เช่น Slave ID, Function, NodeId, OID) และข้อความจากระบบหรืออุปกรณ์แสดงเป็นภาษาอังกฤษ
+- เมนู **Help** มีวิธีใช้งานของแต่ละเครื่องมือ
+- สำหรับแก้โค้ด: คำแปลอยู่ใน `src/i18n.rs`, คู่มืออยู่ใน `src/help/en.txt` และ `th.txt` — `cargo test` ตรวจว่าแปลครบ
 
 ## ธีม (สว่าง / มืด)
 

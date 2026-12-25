@@ -1,6 +1,7 @@
 // IP Changer - change IPv4 address / subnet mask / gateway / DNS on Windows and macOS
 // (same options as "Internet Protocol Version 4 (TCP/IPv4) Properties").
 
+use crate::i18n::{tr, trm};
 use crate::ui_util::{self, ToastKind};
 use eframe::egui::{self, RichText, TextEdit};
 use std::sync::mpsc::{channel, Receiver};
@@ -25,7 +26,7 @@ struct Adapter {
 
 impl Adapter {
     fn label(&self) -> String {
-        format!("{}  —  {}  ({})", self.name, self.desc, self.status)
+        format!("{}  —  {}  ({})", self.name, self.desc, tr(&self.status))
     }
 }
 
@@ -333,8 +334,8 @@ impl IpChanger {
                         .inner_margin(10.0)
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                ui.label(RichText::new("⚠ Not running as Administrator — changes will fail.").color(ui_util::WARN));
-                                if ui.button("Restart as Admin").clicked() && relaunch_as_admin() {
+                                ui.label(RichText::new(tr("⚠ Not running as Administrator — changes will fail.")).color(ui_util::WARN));
+                                if ui.button(tr("Restart as Admin")).clicked() && relaunch_as_admin() {
                                     std::process::exit(0);
                                 }
                             });
@@ -345,7 +346,7 @@ impl IpChanger {
                 ui.add_enabled_ui(!busy, |ui| {
                     ui_util::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new("Network adapter").strong());
+                        ui.label(RichText::new(tr("Network adapter")).strong());
                         ui.horizontal(|ui| {
                             let mut sel = self.selected;
                             let current = self.adapters.get(sel).map(|a| a.label()).unwrap_or_else(|| "—".into());
@@ -354,7 +355,7 @@ impl IpChanger {
                                     ui.selectable_value(&mut sel, i, a.label());
                                 }
                             });
-                            if ui.button("⟳").on_hover_text("Refresh adapters").clicked() {
+                            if ui.button("⟳").on_hover_text(tr("Refresh adapters")).clicked() {
                                 self.refresh_adapters();
                             } else if sel != self.selected {
                                 self.selected = sel;
@@ -373,14 +374,14 @@ impl IpChanger {
 
                     ui_util::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new("IP address").strong());
-                        ui.radio_value(&mut self.ip_auto, true, "Obtain an IP address automatically");
-                        ui.radio_value(&mut self.ip_auto, false, "Use the following IP address:");
+                        ui.label(RichText::new(tr("IP address")).strong());
+                        ui.radio_value(&mut self.ip_auto, true, tr("Obtain an IP address automatically"));
+                        ui.radio_value(&mut self.ip_auto, false, tr("Use the following IP address:"));
                         let open = ui.ctx().animate_bool_with_time(ui.id().with("ip_open"), !self.ip_auto, 0.2);
                         ui.add_enabled_ui(!self.ip_auto, |ui| {
                             ui.multiply_opacity(0.45 + 0.55 * open);
                             egui::Grid::new("ip_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                                ui.label("IP address:");
+                                ui.label(tr("IP address:"));
                                 let r = Self::ip_field(ui, &mut self.ip);
                                 if r.lost_focus() && self.mask.trim().is_empty() {
                                     if let Ok(ip) = self.ip.trim().parse::<Ipv4Addr>() {
@@ -388,10 +389,10 @@ impl IpChanger {
                                     }
                                 }
                                 ui.end_row();
-                                ui.label("Subnet mask:");
+                                ui.label(tr("Subnet mask:"));
                                 Self::ip_field(ui, &mut self.mask);
                                 ui.end_row();
-                                ui.label("Default gateway:");
+                                ui.label(tr("Default gateway:"));
                                 Self::ip_field(ui, &mut self.gateway);
                                 ui.end_row();
                             });
@@ -406,25 +407,25 @@ impl IpChanger {
 
                     ui_util::card(ui, |ui| {
                         ui.set_width(ui.available_width());
-                        ui.label(RichText::new("DNS servers").strong());
+                        ui.label(RichText::new(tr("DNS servers")).strong());
                         ui.add_enabled_ui(self.ip_auto, |ui| {
-                            ui.radio_value(&mut self.dns_auto, true, "Obtain DNS server address automatically");
+                            ui.radio_value(&mut self.dns_auto, true, tr("Obtain DNS server address automatically"));
                         });
-                        ui.radio_value(&mut self.dns_auto, false, "Use the following DNS server addresses:");
+                        ui.radio_value(&mut self.dns_auto, false, tr("Use the following DNS server addresses:"));
                         let open = ui.ctx().animate_bool_with_time(ui.id().with("dns_open"), !self.dns_auto, 0.2);
                         ui.add_enabled_ui(!self.dns_auto, |ui| {
                             ui.multiply_opacity(0.45 + 0.55 * open);
                             egui::Grid::new("dns_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                                ui.label("Preferred DNS server:");
+                                ui.label(tr("Preferred DNS server:"));
                                 Self::ip_field(ui, &mut self.dns1);
                                 ui.end_row();
-                                ui.label("Alternate DNS server:");
+                                ui.label(tr("Alternate DNS server:"));
                                 Self::ip_field(ui, &mut self.dns2);
                                 ui.end_row();
                             });
                             if !self.dns_other.is_empty() {
                                 let list = self.dns_other.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ");
-                                ui.label(RichText::new(format!("Also set: {list} — kept, unless you clear both fields")).small().weak());
+                                ui.label(RichText::new(trm(&format!("Also set: {list} — kept, unless you clear both fields"))).small().weak());
                             }
                         });
                     });
@@ -434,7 +435,7 @@ impl IpChanger {
                         if ui_util::primary_button(ui, "  ✔  Apply  ").clicked() {
                             self.apply();
                         }
-                        if ui.add(egui::Button::new("⟳  Reload").min_size(egui::vec2(0.0, 28.0))).clicked() {
+                        if ui.add(egui::Button::new(tr("⟳  Reload")).min_size(egui::vec2(0.0, 28.0))).clicked() {
                             self.load_config();
                         }
                     });
@@ -454,7 +455,7 @@ impl IpChanger {
                 p.text(
                     c + egui::vec2(0.0, 26.0),
                     egui::Align2::CENTER_CENTER,
-                    format!("{}{dots}", busy_msg),
+                    format!("{}{dots}", trm(&busy_msg)),
                     egui::FontId::proportional(14.0),
                     ui.visuals().text_color().gamma_multiply(a),
                 );

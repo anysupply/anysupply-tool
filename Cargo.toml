@@ -1,6 +1,6 @@
 [package]
 name = "anysupply-tool"
-version = "0.3.4"
+version = "0.3.5"
 edition = "2021"
 # The app looks for updates in this repository's GitHub Releases.
 repository = "https://github.com/anysupply/anysupply-tool"

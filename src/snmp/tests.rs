@@ -81,12 +81,23 @@ fn spawn_agent() -> u16 {
     let s = UdpSocket::bind("127.0.0.1:0").unwrap();
     let port = s.local_addr().unwrap().port();
     std::thread::spawn(move || {
-        let m = mib();
+        let mut m = mib();
         let mut buf = [0u8; 4096];
         loop {
             let Ok((n, from)) = s.recv_from(&mut buf) else { return };
             let (ver, comm, pdu) = decode_message(&buf[..n]).unwrap();
-            if comm != b"public" {
+            if pdu.kind == 0xA3 && comm == b"private" {
+                let vb = &pdu.varbinds[0];
+                // Only sysName and the enterprise value can be changed.
+                let ok = m.get(&vb.oid).is_some_and(|v| v.type_name() == vb.value.type_name()) && vb.value.type_name() != "TimeTicks";
+                if ok {
+                    m.insert(vb.oid.clone(), vb.value.clone());
+                }
+                let r = Pdu { kind: 0xA2, error_status: if ok { 0 } else { 17 }, error_index: !ok as i64, ..pdu };
+                s.send_to(&encode_request(Version::V2c, "private", &r), from).unwrap();
+                continue;
+            }
+            if comm != b"public" || pdu.kind == 0xA3 {
                 continue; // wrong community: agents stay silent
             }
             let next = |o: &Vec<u32>| {
@@ -184,6 +195,37 @@ fn get_getnext_walk_against_mock_agent() {
     let mut c = Client::new(target(port, Version::V2c, "public")).unwrap();
     let ent = c.walk(&parse_oid("1.3.6.1.4.1").unwrap(), 1000, |_| {}).unwrap();
     assert_eq!(ent, vec![VarBind { oid: parse_oid("1.3.6.1.4.1.9.1").unwrap(), value: Value::Integer(-5) }]);
+}
+
+#[test]
+fn set_a_value() {
+    let port = spawn_agent();
+    let mut w = Client::new(target(port, Version::V2c, "private")).unwrap();
+    let mut r = Client::new(target(port, Version::V2c, "public")).unwrap();
+    for (oid, kind, text) in [("1.3.6.1.2.1.1.5.0", "OCTET STRING", "ชั้น 2"), ("1.3.6.1.4.1.9.1", "INTEGER", "-300")] {
+        let oid = parse_oid(oid).unwrap();
+        w.set(VarBind { oid: oid.clone(), value: value_from_text(kind, text).unwrap() }).unwrap();
+        assert_eq!(edit_text(&r.get(&[oid]).unwrap()[0].value), (kind, text.to_string()));
+    }
+    let e = w.set(VarBind { oid: parse_oid("1.3.6.1.2.1.1.3.0").unwrap(), value: Value::TimeTicks(1) }).unwrap_err();
+    assert_eq!(e, "Agent error: notWritable (17) (1.3.6.1.2.1.1.3.0)");
+    // Without the write community the agent stays silent.
+    assert!(r.set(VarBind { oid: parse_oid("1.3.6.1.4.1.9.1").unwrap(), value: Value::Integer(1) }).is_err());
+}
+
+#[test]
+fn values_to_set() {
+    let texts = [("INTEGER", "-5"), ("OCTET STRING", " a b "), ("OCTET STRING (hex)", "00 1A FF"), ("OID", "1.3.6.1"),
+        ("IpAddress", "10.0.0.1"), ("Gauge32", "4294967295"), ("TimeTicks", "128")];
+    for (kind, text) in texts {
+        let value = value_from_text(kind, text).unwrap();
+        assert_eq!(edit_text(&value), (kind, text.to_string()));
+        let pdu = Pdu { kind: 0xA3, request_id: 1, error_status: 0, error_index: 0, varbinds: vec![VarBind { oid: vec![1, 3, 6], value }] };
+        assert_eq!(decode_message(&encode_request(Version::V1, "x", &pdu)).unwrap().2, pdu);
+    }
+    for (kind, text) in [("INTEGER", "1.5"), ("INTEGER", "3000000000"), ("OCTET STRING (hex)", "0"), ("OCTET STRING (hex)", "กก"), ("IpAddress", "1.2.3"), ("Gauge32", "-1")] {
+        assert!(value_from_text(kind, text).is_err(), "{kind} {text}");
+    }
 }
 
 #[test]

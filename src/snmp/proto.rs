@@ -1,5 +1,6 @@
 // SNMP v1 / v2c message encoding (BER) and a small blocking UDP client.
 
+use crate::write_box::{invalid, parse};
 use std::fmt;
 use std::net::{ToSocketAddrs, UdpSocket};
 use std::time::Duration;
@@ -24,6 +25,7 @@ pub enum PduType {
     Get = 0xA0,
     GetNext = 0xA1,
     Response = 0xA2,
+    Set = 0xA3,
     GetBulk = 0xA5,
 }
 
@@ -189,11 +191,68 @@ fn enc_oid(o: &[u32]) -> Vec<u8> {
     tlv(0x06, &c)
 }
 
+fn enc_unsigned(tag: u8, v: u32) -> Vec<u8> {
+    let mut b = enc_int(v as i64);
+    b[0] = tag;
+    b
+}
+
+/// Values that cannot be set are sent as NULL, like the values of a Get request.
+fn enc_value(v: &Value) -> Vec<u8> {
+    match v {
+        Value::Integer(v) => enc_int(*v),
+        Value::OctetString(b) => tlv(0x04, b),
+        Value::Oid(o) => enc_oid(o),
+        Value::IpAddress(a) => tlv(0x40, a),
+        Value::Gauge32(v) => enc_unsigned(0x42, *v),
+        Value::TimeTicks(v) => enc_unsigned(0x43, *v),
+        _ => tlv(0x05, &[]),
+    }
+}
+
+/// Types that can be set.
+pub const SET_TYPES: [&str; 7] = ["INTEGER", "OCTET STRING", "OCTET STRING (hex)", "OID", "IpAddress", "Gauge32", "TimeTicks"];
+
+/// Type (one of `SET_TYPES`) and text to start editing `v` with.
+pub fn edit_text(v: &Value) -> (&'static str, String) {
+    match v {
+        Value::OctetString(b) => match std::str::from_utf8(b) {
+            Ok(s) if !s.chars().any(char::is_control) => ("OCTET STRING", s.into()),
+            _ => ("OCTET STRING (hex)", hex(b)),
+        },
+        Value::TimeTicks(t) => ("TimeTicks", t.to_string()),
+        Value::Oid(_) => ("OID", v.to_string()),
+        Value::IpAddress(_) => ("IpAddress", v.to_string()),
+        Value::Gauge32(_) => ("Gauge32", v.to_string()),
+        Value::Integer(_) => ("INTEGER", v.to_string()),
+        _ => ("INTEGER", String::new()),
+    }
+}
+
+pub fn value_from_text(kind: &str, text: &str) -> Result<Value, String> {
+    Ok(match kind {
+        "INTEGER" => Value::Integer(parse::<i32>(text, kind)? as i64),
+        "OCTET STRING" => Value::OctetString(text.as_bytes().to_vec()),
+        "OCTET STRING (hex)" => {
+            let digits: String = text.chars().filter(|c| !c.is_whitespace() && *c != ':').collect();
+            if digits.len() % 2 != 0 || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(invalid(text, "hex"));
+            }
+            Value::OctetString((0..digits.len()).step_by(2).map(|i| u8::from_str_radix(&digits[i..i + 2], 16).unwrap()).collect())
+        }
+        "OID" => Value::Oid(parse_oid(text)?),
+        "IpAddress" => Value::IpAddress(parse::<std::net::Ipv4Addr>(text, kind)?.octets()),
+        "Gauge32" => Value::Gauge32(parse(text, kind)?),
+        "TimeTicks" => Value::TimeTicks(parse(text, kind)?),
+        _ => return Err(invalid(text, kind)),
+    })
+}
+
 pub fn encode_request(version: Version, community: &str, pdu: &Pdu) -> Vec<u8> {
     let mut vbs = Vec::new();
     for vb in &pdu.varbinds {
         let mut inner = enc_oid(&vb.oid);
-        inner.extend(tlv(0x05, &[]));
+        inner.extend(enc_value(&vb.value));
         vbs.extend(tlv(0x30, &inner));
     }
     let mut body = enc_int(pdu.request_id as i64);
@@ -389,13 +448,17 @@ impl Client {
     }
 
     fn request(&mut self, kind: PduType, oids: &[Vec<u32>], a: i64, b: i64) -> Result<Vec<VarBind>, String> {
+        self.exchange(kind, oids.iter().map(|o| VarBind { oid: o.clone(), value: Value::Null }).collect(), a, b)
+    }
+
+    fn exchange(&mut self, kind: PduType, varbinds: Vec<VarBind>, a: i64, b: i64) -> Result<Vec<VarBind>, String> {
         self.next_id = self.next_id.wrapping_add(1) & 0x7FFF_FFFF;
         let pdu = Pdu {
             kind: kind as u8,
             request_id: self.next_id,
             error_status: a,
             error_index: b,
-            varbinds: oids.iter().map(|o| VarBind { oid: o.clone(), value: Value::Null }).collect(),
+            varbinds,
         };
         let packet = encode_request(self.t.version, &self.t.community, &pdu);
         let mut buf = vec![0u8; 65535];
@@ -427,6 +490,10 @@ impl Client {
             }
         }
         Err("Timeout — no response (check IP, community string and version)".into())
+    }
+
+    pub fn set(&mut self, vb: VarBind) -> Result<(), String> {
+        self.exchange(PduType::Set, vec![vb], 0, 0).map(|_| ())
     }
 
     pub fn get(&mut self, oids: &[Vec<u32>]) -> Result<Vec<VarBind>, String> {

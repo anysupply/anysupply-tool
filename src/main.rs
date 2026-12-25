@@ -7,10 +7,14 @@ mod modbus;
 mod opcua_tool;
 mod snmp;
 mod ui_util;
+mod help;
+mod i18n;
 mod updater;
+mod write_box;
 
 use eframe::egui::{self, Color32, Id, RichText, Rounding, Sense, Shape, Vec2};
 use egui::ThemePreference;
+use i18n::{tr, trm, Lang};
 use ui_util::{ACCENT, OK};
 
 const THEMES: [(ThemePreference, &str, &str); 3] = [
@@ -73,9 +77,20 @@ impl Tool {
         match self {
             Tool::IpChanger => "IPv4, mask, gateway, DNS",
             Tool::ModbusPoll => "RTU · TCP · RTU over TCP",
-            Tool::Bacnet => "Who-Is · objects · properties",
-            Tool::OpcUa => "Browse · read · watch",
-            Tool::Snmp => "Get · GetNext · Walk",
+            Tool::Bacnet => "Who-Is · objects · commands",
+            Tool::OpcUa => "Browse · watch · write",
+            Tool::Snmp => "Get · Walk · Set",
+        }
+    }
+
+    /// Its topic in the guide.
+    fn help(self) -> &'static str {
+        match self {
+            Tool::IpChanger => "ip",
+            Tool::ModbusPoll => "modbus",
+            Tool::Bacnet => "bacnet",
+            Tool::OpcUa => "opcua",
+            Tool::Snmp => "snmp",
         }
     }
 
@@ -90,6 +105,12 @@ impl Tool {
     }
 }
 
+/// (topic in the guide, name in the Help menu)
+fn help_topics() -> Vec<(&'static str, String)> {
+    let tools = Tool::ALL.iter().map(|t| (t.help(), format!("{}  {}", t.icon(), t.short())));
+    tools.chain([("general", format!("☰  {}", tr("General menus")))]).collect()
+}
+
 struct Shell {
     tool: Tool,
     ip: Option<ip_changer::IpChanger>,
@@ -98,6 +119,8 @@ struct Shell {
     opcua: Option<opcua_tool::OpcUaTool>,
     snmp: Option<snmp::SnmpTool>,
     show_about: bool,
+    /// Topic of the open guide.
+    help: Option<&'static str>,
     title: String,
     theme: ThemePreference,
     theme_applied: Option<ThemePreference>,
@@ -134,7 +157,7 @@ impl Shell {
         egui::SidePanel::show_animated_between(ctx, self.nav_expanded, collapsed, expanded, |ui, t| {
             // Toggle button.
             let toggle = ui.add(egui::Button::new(RichText::new("☰").size(18.0)).frame(false));
-            if toggle.on_hover_text(if self.nav_expanded { "Collapse" } else { "Expand" }).clicked() {
+            if toggle.on_hover_text(if self.nav_expanded { tr("Collapse") } else { tr("Expand") }).clicked() {
                 self.nav_expanded = !self.nav_expanded;
             }
             ui.add_space(8.0);
@@ -175,7 +198,7 @@ impl Shell {
                     ui.painter().text(
                         egui::pos2(x, rect.center().y + 9.0),
                         egui::Align2::LEFT_CENTER,
-                        tool.subtitle(),
+                        tr(tool.subtitle()),
                         egui::FontId::proportional(11.0),
                         ui.visuals().weak_text_color().gamma_multiply(t),
                     );
@@ -220,7 +243,7 @@ impl Shell {
                     p.rect_filled(hl, Rounding::same(7.0), ACCENT.gamma_multiply(0.25));
                     for (i, (pref, icon, name)) in THEMES.iter().enumerate() {
                         let r = egui::Rect::from_min_size(egui::pos2(rect.left() + i as f32 * cell, rect.top()), Vec2::new(cell, rect.height()));
-                        let resp = ui.interact(r, Id::new(("theme_btn", i)), Sense::click()).on_hover_text(format!("{name} theme"));
+                        let resp = ui.interact(r, Id::new(("theme_btn", i)), Sense::click()).on_hover_text(trm(&format!("{name} theme")));
                         let col = if i == cur {
                             ACCENT
                         } else if resp.hovered() {
@@ -235,14 +258,14 @@ impl Shell {
                     }
                 } else {
                     let (_, icon, name) = THEMES[cur];
-                    if ui.add(egui::Button::new(icon).frame(false)).on_hover_text(format!("Theme: {name} (click to change)")).clicked() {
+                    if ui.add(egui::Button::new(icon).frame(false)).on_hover_text(trm(&format!("Theme: {name} (click to change)"))).clicked() {
                         self.theme = THEMES[(cur + 1) % 3].0;
                     }
                 }
                 if t > 0.5 {
                     ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().weak());
                 }
-                if let Some(text) = self.updater.notice() {
+                if let Some(text) = self.updater.notice().map(|t| trm(&t)) {
                     let label = if t > 0.5 { format!("⬆  {text}") } else { "⬆".into() };
                     if ui.button(RichText::new(label).color(ACCENT)).on_hover_text(text).clicked() {
                         self.updater.open();
@@ -303,14 +326,14 @@ impl eframe::App for Shell {
             .show(ctx, |ui| {
                 egui::menu::bar(ui, |ui| {
                     ui.add(egui::Image::new((self.logo_small.id(), Vec2::new(48.0, 22.0))));
-                    ui.label(RichText::new("ANYSUPPLY").strong().color(ACCENT).size(15.0));
+                    ui.label(RichText::new(tr("ANYSUPPLY")).strong().color(ACCENT).size(15.0));
                     ui.add_space(8.0);
-                    ui.menu_button("File", |ui| {
-                        if ui.button("Exit").clicked() {
+                    ui.menu_button(tr("File"), |ui| {
+                        if ui.button(tr("Exit")).clicked() {
                             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                         }
                     });
-                    ui.menu_button("Tools", |ui| {
+                    ui.menu_button(tr("Tools"), |ui| {
                         for t in Tool::ALL {
                             if ui.radio(self.tool == t, format!("{}  {}", t.icon(), t.name())).clicked() {
                                 self.switch(ctx, t);
@@ -323,23 +346,41 @@ impl eframe::App for Shell {
                             m.menus(ui);
                         }
                     }
-                    ui.menu_button("View", |ui| {
-                        ui.label(RichText::new("Theme").small().weak());
+                    ui.menu_button(tr("View"), |ui| {
+                        ui.label(RichText::new(tr("Theme")).small().weak());
                         for (t, icon, name) in THEMES {
-                            if ui.radio(self.theme == t, format!("{icon}  {name}")).clicked() {
+                            if ui.radio(self.theme == t, format!("{icon}  {}", tr(name))).clicked() {
                                 self.theme = t;
                                 ui.close_menu();
                             }
                         }
                         ui.separator();
-                        ui.label(RichText::new(if cfg!(target_os = "macos") { "Cmd+Shift+L  toggle light / dark" } else { "Ctrl+Shift+L  toggle light / dark" }).small().weak());
+                        ui.label(RichText::new(if cfg!(target_os = "macos") { tr("Cmd+Shift+L  toggle light / dark") } else { tr("Ctrl+Shift+L  toggle light / dark") }).small().weak());
                     });
-                    ui.menu_button("Help", |ui| {
-                        if ui.button("Check for updates…").clicked() {
+                    // In both languages, so that it can be found after a wrong choice.
+                    ui.menu_button("Language / ภาษา", |ui| {
+                        for (l, _, name) in Lang::ALL {
+                            if ui.radio(i18n::current() == l, name).clicked() {
+                                i18n::set(l);
+                                l.save();
+                                ui.close_menu();
+                            }
+                        }
+                    });
+                    ui.menu_button(tr("Help"), |ui| {
+                        ui.label(RichText::new(tr("How to use")).small().weak());
+                        for (id, name) in help_topics() {
+                            if ui.button(name).clicked() {
+                                self.help = Some(id);
+                                ui.close_menu();
+                            }
+                        }
+                        ui.separator();
+                        if ui.button(tr("Check for updates…")).clicked() {
                             self.updater.open();
                             ui.close_menu();
                         }
-                        if ui.button("About").clicked() {
+                        if ui.button(tr("About")).clicked() {
                             self.show_about = true;
                             ui.close_menu();
                         }
@@ -381,7 +422,8 @@ impl eframe::App for Shell {
             }
         }
 
-        egui::Window::new("About")
+        egui::Window::new(tr("About"))
+            .id(egui::Id::new("About"))
             .open(&mut self.show_about)
             .collapsible(false)
             .resizable(false)
@@ -390,14 +432,15 @@ impl eframe::App for Shell {
                 ui.vertical_centered(|ui| {
                     ui.add(egui::Image::new((self.logo.id(), Vec2::new(220.0, 220.0 / self.logo.aspect_ratio()))));
                     ui.heading("ANYSUPPLY Tool");
-                    ui.label(RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION"))).weak());
+                    ui.label(RichText::new(trm(&format!("Version {}", env!("CARGO_PKG_VERSION")))).weak());
                 });
                 ui.add_space(6.0);
                 for t in Tool::ALL {
-                    ui.label(format!("{}  {} — {}", t.icon(), t.name(), t.subtitle()));
+                    ui.label(format!("{}  {} — {}", t.icon(), t.name(), tr(t.subtitle())));
                 }
             });
 
+        help::window(ctx, &mut self.help, &help_topics());
         self.updater.window(ctx);
 
         ui_util::fade_overlay(ctx, content, self.switched_at, 0.3);
@@ -430,6 +473,7 @@ fn main() -> eframe::Result<()> {
         Box::new(|cc| {
             ui_util::install_fonts(&cc.egui_ctx);
             ui_util::install_themes(&cc.egui_ctx);
+            i18n::set(Lang::load());
             Ok(Box::new(Shell {
                 tool: match std::env::var("ANYSUPPLY_START").unwrap_or_default().as_str() {
                     "modbus" => Tool::ModbusPoll,
@@ -444,6 +488,7 @@ fn main() -> eframe::Result<()> {
                 opcua: None,
                 snmp: None,
                 show_about: false,
+                help: None,
                 title: String::new(),
                 theme: load_theme(),
                 theme_applied: None,

@@ -51,12 +51,21 @@ fn value(obj: ObjectId, prop: u32, index: Option<u32>) -> Option<Vec<u8>> {
 
 /// Mock BACnet/IP device. `rpm`: support ReadPropertyMultiple; the whole object-list is always
 /// answered with Abort(segmentation-not-supported) so the indexed fallback gets exercised.
+///
+/// The Fan (binary-value 3) can be commanded: priority 5 is in use from the start.
 fn spawn_device(rpm: bool) -> SocketAddr {
     let s = UdpSocket::bind("127.0.0.1:0").unwrap();
     let addr = s.local_addr().unwrap();
     std::thread::spawn(move || {
         let mut buf = [0u8; 1600];
+        let mut fan: Vec<Vec<u8>> = vec![vec![0]; 16];
+        fan[4] = vec![0x91, 1];
         loop {
+            let value = |obj: ObjectId, prop: u32, index: Option<u32>| match (obj.kind, prop) {
+                (5, PROP_PRESENT_VALUE) => Some(fan.iter().find(|v| **v != [0]).cloned().unwrap_or(vec![0x91, 0])),
+                (5, PROP_PRIORITY_ARRAY) => Some(fan.concat()),
+                _ => value(obj, prop, index),
+            };
             let Ok((n, from)) = s.recv_from(&mut buf) else { return };
             let f = decode_frame(&buf[..n], from).unwrap();
             let a = f.apdu;
@@ -131,6 +140,25 @@ fn spawn_device(rpm: bool) -> SocketAddr {
                         }
                     }
                     enc_close(&mut r, 1);
+                    r
+                }
+            } else if a[0] & 0xF8 == 0 && a[3] == 0x0F {
+                let (invoke, mut pos) = (a[2], 4);
+                let obj = ObjectId::from_raw(dec_uint(read_tag(a, &mut pos).unwrap().data) as u32);
+                assert_eq!(dec_uint(read_tag(a, &mut pos).unwrap().data) as u32, PROP_PRESENT_VALUE);
+                assert_eq!(read_tag(a, &mut pos).unwrap().kind, TagKind::Open(3));
+                let start = pos;
+                read_values(a, &mut pos, 3).unwrap();
+                let v = a[start..pos - 1].to_vec();
+                let priority = read_tag(a, &mut pos).unwrap();
+                assert_eq!((priority.kind, pos), (TagKind::Ctx(4), a.len()));
+                if obj.kind == 5 {
+                    fan[dec_uint(priority.data) as usize - 1] = v;
+                    vec![0x20, invoke, 0x0F]
+                } else {
+                    let mut r = vec![0x50, invoke, 0x0F];
+                    enc_enum(&mut r, 2);
+                    enc_enum(&mut r, 40);
                     r
                 }
             } else {
@@ -259,11 +287,64 @@ fn add_by_ip_ignores_other_devices() {
         fn read_multiple(&mut self, _: &Device, _: ObjectId, _: &[u32]) -> Result<PropResults, BacError> {
             Err(BacError::Timeout)
         }
+        fn write_property(&mut self, _: &Device, _: ObjectId, _: u32, _: &[u8], _: u8) -> Result<(), BacError> {
+            Err(BacError::Timeout)
+        }
     }
     let dev = |instance, addr: &str| Device { instance, addr: addr.parse().unwrap(), net: None, max_apdu: 480, segmentation: 3, vendor_id: 0 };
     let mut c = Fake(vec![dev(50, "192.168.1.50:47808"), dev(77, "192.168.1.77:47808")]);
     let found = super::who_is_at(&mut c, "192.168.1.50:47808".parse().unwrap());
     assert_eq!(found.iter().map(|d| d.instance).collect::<Vec<_>>(), [50]);
+}
+
+#[test]
+fn values_to_write() {
+    let enc = |kind: u16, current: &[Value], text: &str| value_from_text(kind, current, text).and_then(|v| enc_value(&v));
+    assert_eq!(enc(1, &[], "21.5").unwrap(), [0x44, 0x41, 0xAC, 0, 0]);
+    assert_eq!(enc(4, &[Value::Null], "true").unwrap(), [0x91, 1]);
+    assert_eq!(enc(19, &[], "300").unwrap(), [0x22, 1, 0x2C]);
+    assert_eq!(enc(19, &[], "0").unwrap(), [0x21, 0]);
+    // The type the device uses goes before the usual one.
+    assert_eq!(enc(1, &[Value::Unsigned(1)], "7").unwrap(), [0x21, 7]);
+    assert_eq!(enc(40, &[], "ab").unwrap(), [0x73, 0, b'a', b'b']);
+    for (n, bytes) in [(-1i64, vec![0x31, 0xFF]), (127, vec![0x31, 0x7F]), (128, vec![0x32, 0, 0x80]), (-129, vec![0x32, 0xFF, 0x7F])] {
+        assert_eq!(enc(45, &[], &n.to_string()).unwrap(), bytes);
+        assert_eq!(dec_app(&read_tag(&bytes, &mut 0).unwrap()).unwrap(), Value::Signed(n));
+    }
+    assert_eq!(enc_value(&Value::Null).unwrap(), [0]);
+    for (kind, text) in [(1, "abc"), (1, "NaN"), (4, "2"), (19, "-1"), (6, "1")] {
+        assert!(enc(kind, &[], text).is_err(), "{kind} {text}");
+    }
+    // Known frame: present-value of analog-output 1 at priority 8.
+    let apdu = encode_write_property(1, ObjectId::new(1, 1), PROP_PRESENT_VALUE, &enc(1, &[], "21").unwrap(), 8);
+    assert_eq!(apdu, [0, 5, 1, 0x0F, 0x0C, 0, 0x40, 0, 1, 0x19, 0x55, 0x3E, 0x44, 0x41, 0xA8, 0, 0, 0x3F, 0x49, 8]);
+}
+
+/// Commands the Fan of the mock device and releases it again.
+fn check_writing(c: &mut dyn Bus) {
+    let d = Device { instance: DEV, addr: spawn_device(true), net: None, max_apdu: 480, segmentation: 3, vendor_id: 0 };
+    let fan = ObjectId::new(5, 3);
+    let now = |c: &mut dyn Bus| {
+        let v = read_row(c, &d, fan, &mut true).unwrap().value;
+        (v, super::priorities_text(5, c.read_property(&d, fan, PROP_PRIORITY_ARRAY, None)))
+    };
+    assert_eq!(now(c), ("active".into(), "5 = active".into()));
+    // A lower number wins.
+    super::write_value(c, &d, fan, Some("false"), 8).unwrap();
+    assert_eq!(now(c), ("active".into(), "5 = active, 8 = inactive".into()));
+    super::write_value(c, &d, fan, None, 5).unwrap();
+    assert_eq!(now(c), ("inactive".into(), "8 = inactive".into()));
+    super::write_value(c, &d, fan, None, 8).unwrap();
+    assert_eq!(now(c), ("inactive".into(), "none".into()));
+
+    let e = super::write_value(c, &d, ObjectId::new(0, 1), Some("20"), 8).unwrap_err();
+    assert_eq!(e, "Error: property / write-access-denied");
+    assert_eq!(super::write_value(c, &d, ObjectId::new(0, 1), Some("x"), 8).unwrap_err(), "'x' is not a valid REAL value");
+}
+
+#[test]
+fn write_and_release() {
+    check_writing(&mut client());
 }
 
 /// Same checks through Python; needs an installed BAC0 (or ANYSUPPLY_BAC0_PYTHON).
@@ -293,6 +374,7 @@ fn bac0_engine_reads_like_the_native_one() {
         let e = c.read_property(d, ObjectId::new(0, 99), PROP_PRESENT_VALUE, None).unwrap_err();
         assert_eq!(e.to_string(), "Error: property / unknown-property");
     }
+    check_writing(&mut c);
     let dead = UdpSocket::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
     let probe = Device { instance: 1, addr: dead, net: None, max_apdu: 480, segmentation: 3, vendor_id: 0 };
     let e = c.read_property(&probe, ObjectId::new(OBJ_DEVICE, 1), PROP_OBJECT_NAME, None).unwrap_err();

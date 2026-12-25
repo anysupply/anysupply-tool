@@ -1,6 +1,7 @@
 // BACnet/IP (Annex J) client: BVLC + NPDU + APDU encoding, Who-Is / I-Am,
-// ReadProperty and ReadPropertyMultiple.
+// ReadProperty, ReadPropertyMultiple and WriteProperty.
 
+use crate::write_box::{parse, parse_bool, parse_float};
 use std::fmt;
 use std::net::{SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
 use std::time::{Duration, Instant};
@@ -14,6 +15,7 @@ pub const PROP_OBJECT_LIST: u32 = 76;
 pub const PROP_OBJECT_NAME: u32 = 77;
 pub const PROP_OBJECT_TYPE: u32 = 79;
 pub const PROP_PRESENT_VALUE: u32 = 85;
+pub const PROP_PRIORITY_ARRAY: u32 = 87;
 pub const PROP_STATUS_FLAGS: u32 = 111;
 pub const PROP_UNITS: u32 = 117;
 
@@ -198,6 +200,67 @@ pub fn enc_close(out: &mut Vec<u8>, num: u8) {
     if num >= 15 {
         out.push(num);
     }
+}
+
+/// Encodes a primitive value with its application tag.
+pub fn enc_value(v: &Value) -> Result<Vec<u8>, String> {
+    let mut out = Vec::new();
+    let mut put = |num: u8, data: &[u8]| {
+        enc_tag(&mut out, num, false, data.len());
+        out.extend_from_slice(data);
+    };
+    match v {
+        Value::Null => put(0, &[]),
+        Value::Bool(b) => out.push(0x10 | *b as u8),
+        Value::Unsigned(n) => {
+            let b = n.to_be_bytes();
+            put(2, &b[b.iter().take_while(|x| **x == 0).count().min(7)..]);
+        }
+        Value::Signed(n) => {
+            let b = n.to_be_bytes();
+            // Leading bytes that only repeat the sign are left out.
+            let skip = (0..7).take_while(|i| b[*i] == if *n < 0 { 0xFF } else { 0 } && (b[i + 1] ^ b[*i]) & 0x80 == 0).count();
+            put(3, &b[skip..]);
+        }
+        Value::Real(n) => put(4, &n.to_be_bytes()),
+        Value::Double(n) => put(5, &n.to_be_bytes()),
+        Value::Text(s) => put(7, &[&[0], s.as_bytes()].concat()),
+        Value::Enum(n) => put(9, &uint_bytes(*n)),
+        _ => return Err(NOT_WRITABLE.into()),
+    }
+    Ok(out)
+}
+
+pub const NOT_WRITABLE: &str = "Values of this type cannot be written with this tool";
+
+/// The value to write for what the user typed. It gets the type of the present value `current`,
+/// or the usual one of the object type when that is not known.
+pub fn value_from_text(obj_type: u16, current: &[Value], text: &str) -> Result<Value, String> {
+    let usual = match obj_type {
+        0..=2 | 12 => Value::Real(0.0),
+        3..=5 => Value::Enum(0),
+        13 | 14 | 19 | 23 | 48 => Value::Unsigned(0),
+        40 => Value::Text(String::new()),
+        45 => Value::Signed(0),
+        46 => Value::Double(0.0),
+        _ => Value::Null,
+    };
+    let like = match current {
+        [] | [Value::Null] => &usual,
+        [one] => one,
+        _ => return Err(NOT_WRITABLE.into()),
+    };
+    Ok(match like {
+        Value::Bool(_) => Value::Bool(parse_bool(text, "BOOLEAN")?),
+        Value::Unsigned(_) => Value::Unsigned(parse(text, "Unsigned")?),
+        Value::Signed(_) => Value::Signed(parse(text, "INTEGER")?),
+        Value::Real(_) => Value::Real(parse_float(text, "REAL")?),
+        Value::Double(_) => Value::Double(parse_float(text, "Double")?),
+        Value::Text(_) => Value::Text(text.into()),
+        Value::Enum(_) if (3..=5).contains(&obj_type) => Value::Enum(parse_bool(text, "binary")? as u32),
+        Value::Enum(_) => Value::Enum(parse(text, "ENUMERATED")?),
+        _ => return Err(NOT_WRITABLE.into()),
+    })
 }
 
 // ---------- tag decoding ----------
@@ -461,6 +524,18 @@ pub fn encode_read_property(invoke: u8, obj: ObjectId, prop: u32, index: Option<
     apdu
 }
 
+/// `value` is the encoded value; a priority only matters to commandable objects.
+pub fn encode_write_property(invoke: u8, obj: ObjectId, prop: u32, value: &[u8], priority: u8) -> Vec<u8> {
+    let mut apdu = vec![0x00, 0x05, invoke, 0x0F];
+    enc_object(&mut apdu, 0, true, obj);
+    enc_uint(&mut apdu, 1, true, prop);
+    enc_open(&mut apdu, 3);
+    apdu.extend_from_slice(value);
+    enc_close(&mut apdu, 3);
+    enc_uint(&mut apdu, 4, true, priority as u32);
+    apdu
+}
+
 pub fn encode_read_property_multiple(invoke: u8, obj: ObjectId, props: &[u32]) -> Vec<u8> {
     let mut apdu = vec![0x00, 0x05, invoke, 0x0E];
     enc_object(&mut apdu, 0, true, obj);
@@ -697,6 +772,8 @@ pub trait Bus {
     fn who_is(&mut self, dest: SocketAddr, broadcast: bool, range: Option<(u32, u32)>, wait: Duration) -> Result<Vec<Device>, BacError>;
     fn read_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, index: Option<u32>) -> Result<Vec<Value>, BacError>;
     fn read_multiple(&mut self, dev: &Device, obj: ObjectId, props: &[u32]) -> Result<PropResults, BacError>;
+    /// Writes one encoded value (see `enc_value`).
+    fn write_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, value: &[u8], priority: u8) -> Result<(), BacError>;
 
     /// Reads the device's object list, element by element when the whole list does not fit in one APDU.
     fn read_object_list(&mut self, dev: &Device, progress: &mut dyn FnMut(usize, usize)) -> Result<Vec<ObjectId>, BacError> {
@@ -733,6 +810,9 @@ impl Bus for Client {
     }
     fn read_multiple(&mut self, dev: &Device, obj: ObjectId, props: &[u32]) -> Result<PropResults, BacError> {
         Client::read_multiple(self, dev, obj, props)
+    }
+    fn write_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, value: &[u8], priority: u8) -> Result<(), BacError> {
+        self.transact(dev, |i| encode_write_property(i, obj, prop, value, priority)).map(|_| ())
     }
 }
 

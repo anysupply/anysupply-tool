@@ -133,6 +133,22 @@ class Bridge:
             req.propertyArrayIndex = m["index"]
         return {"value": raw((await self.request(req)).propertyValue)}
 
+    async def write(self, m):
+        from bacpypes3.apdu import WritePropertyRequest
+        from bacpypes3.constructeddata import Any
+        from bacpypes3.pdu import PDUData
+        from bacpypes3.primitivedata import TagList
+
+        self.set_timing(m)
+        await self.request(WritePropertyRequest(
+            objectIdentifier=tuple(m["object"]),
+            propertyIdentifier=m["prop"],
+            propertyValue=Any(TagList.decode(PDUData(bytes.fromhex(m["value"])))),
+            priority=m["priority"],
+            destination=self.target(m),
+        ))
+        return {"written": True}
+
     async def read_multiple(self, m):
         from bacpypes3.apdu import ReadPropertyMultipleRequest
         from bacpypes3.basetypes import PropertyReference, ReadAccessSpecification
@@ -181,7 +197,7 @@ async def main():
     bridge = Bridge(BAC0.lite(ip=f"{ip}:{port}", ping=False))
     reply(ready=True, version=BAC0.version)
 
-    calls = {"who_is": bridge.who_is, "read": bridge.read, "read_multiple": bridge.read_multiple}
+    calls = {"who_is": bridge.who_is, "read": bridge.read, "write": bridge.write, "read_multiple": bridge.read_multiple}
     while True:
         line = await lines.get()
         try:
