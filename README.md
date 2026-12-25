@@ -36,8 +36,9 @@
 ### BAC0 (Python)
 
 - หน้านี้ใช้ library [BAC0](https://github.com/ChristianTremblay/BAC0) คุยกับอุปกรณ์ — รองรับ segmentation และถาม router เพื่อค้นหาอุปกรณ์ใน network หลัง router ให้เอง
-- เปิดโปรแกรมครั้งแรก โปรแกรมจะโหลด Python แยกของตัวเอง ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)) และ BAC0 ให้ก่อนเข้าหน้าหลัก (ประมาณ 30 MB) — ไม่ต้องติดตั้ง Python เอง และไม่ยุ่งกับ Python ของเครื่อง
-- เก็บไว้ที่ Windows: `%USERPROFILE%\.anysupply-tool\bac0-python`, macOS: `~/Library/Application Support/ANYSUPPLY Tool/bac0-python` — เครื่องที่ไม่มีอินเทอร์เน็ตให้คัดลอกโฟลเดอร์นี้มาจากเครื่องอื่นที่เป็นระบบเดียวกัน
+- BAC0 และ Python ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)) รวมอยู่ในไฟล์โปรแกรมแล้ว — ไม่ต้องติดตั้งหรือดาวน์โหลดเพิ่ม และไม่ยุ่งกับ Python ของเครื่อง
+- เปิดครั้งแรกโปรแกรมจะแตกไฟล์ไว้ที่ Windows: `%USERPROFILE%\.anysupply-tool\bac0-python`, macOS: `~/Library/Application Support/ANYSUPPLY Tool/bac0-python`
+- ในโฟลเดอร์นี้มีสัญญาอนุญาตของ Python, BAC0 (LGPL-3.0) และ library อื่นที่ใช้ — BAC0 เป็น source แก้หรือเปลี่ยนรุ่นได้ใน `site-packages`
 - BAC0 ใช้ network interface ที่ไปถึง Broadcast / IP ที่ระบุ — ถ้ามีหลาย interface ให้เลือกจากช่อง **Network**
 
 ## OPC UA Client
@@ -101,6 +102,8 @@
 1. เพิ่มเลข `version` ใน `Cargo.toml` แล้วรัน `cargo update -p anysupply-tool`
 2. `./release.sh` — build ไฟล์ทั้งหมดลง `dist/`, จากนั้น commit และ `git push` เพื่อให้ tag ของ release ตรงกับโค้ด
 3. `./release.sh --publish "รายละเอียดเวอร์ชัน"` — build แล้วอัปโหลดขึ้น GitHub Releases
+
+ตอน build ครั้งแรก `build.rs` จะดาวน์โหลด Python และ BAC0 (ประมาณ 25 MB ตรวจ SHA-256) เก็บไว้ที่ `target/bac0-python` แล้วรวมเข้าในไฟล์โปรแกรม — เปลี่ยนรุ่นได้ที่ต้นไฟล์ `build.rs`
 
 ## Build บน macOS
 

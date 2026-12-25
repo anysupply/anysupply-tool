@@ -41,9 +41,6 @@ Reads and writes values of Modbus devices over Serial RTU, Modbus TCP/IP or RTU 
 
 # bacnet
 Finds BACnet/IP devices, lists their objects, reads values and commands points.
-## The first time
-- The first time the program starts, it downloads what this page needs. You do not have to install Python yourself.
-- If the computer was offline then, connect it to the internet and press [[Try again]] on this page.
 ## Find devices
 1. Choose your [[Network]], or keep [[All networks]].
 2. Press [[🔍 Find devices]]. Devices that answer are listed on the left.
@@ -65,7 +62,7 @@ Finds BACnet/IP devices, lists their objects, reads values and commands points.
 ## If it does not work
 - The computer must be in the same subnet as the devices to find them.
 - Close other BACnet programs, because they use the same port (UDP 47808).
-- Allow the program in the firewall.
+- Allow the program in the firewall. Windows calls it Python, because this page uses a Python that is part of the program.
 
 # opcua
 Connects to an OPC UA server, shows its structure, watches values and writes them.

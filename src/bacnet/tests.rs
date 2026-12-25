@@ -369,13 +369,26 @@ fn write_and_release() {
     check_writing(&mut Mock::new(true), &device(DEV, "127.0.0.1:47808".parse().unwrap()));
 }
 
-/// The same through Python and the network; needs an installed BAC0 (or ANYSUPPLY_BAC0_PYTHON).
+/// The same with the BAC0 that is part of the program, and over the network.
 #[test]
 fn bac0_reads_and_writes() {
-    if super::setup::python().is_none() {
-        eprintln!("skipped: BAC0 is not installed");
-        return;
+    struct Cleanup(std::path::PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+            let _ = std::fs::remove_file(self.0.with_extension("lock"));
+        }
     }
+    let dir = super::setup::folder().unwrap();
+    let _cleanup = Cleanup(dir.clone());
+    // Left by a program that was closed too early.
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("half"), "").unwrap();
+    // Two windows of the program that are opened at the same time.
+    let other = std::thread::spawn(super::setup::prepare);
+    assert_eq!((super::setup::prepare(), other.join().unwrap()), (Ok(()), Ok(())));
+    assert!(!dir.join("half").exists() && super::setup::python().is_some());
+
     let mut c = super::bac0::Bac0::new(47901);
     c.set_timing(Duration::from_millis(1000), 0);
     for rpm in [true, false] {

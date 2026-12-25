@@ -69,7 +69,7 @@ struct Bridge {
 
 impl Bridge {
     fn start(interface: Interface, port: u16) -> Result<Bridge, String> {
-        let python = super::setup::python().ok_or("BAC0 is not installed yet")?;
+        let python = super::setup::python().ok_or("BACnet is not ready yet")?;
         let mut cmd = command(python);
         // BAC0 loads a .env file from the working directory: use a neutral one.
         cmd.current_dir(std::env::temp_dir());

@@ -132,7 +132,7 @@ fn check(src: &Source) -> Result<Option<Release>, String> {
 }
 
 /// Downloads `url` to the file `dest`, which must have this checksum.
-pub fn download(url: &str, sha256: &str, dest: &Path) -> Result<(), String> {
+fn download(url: &str, sha256: &str, dest: &Path) -> Result<(), String> {
     // Only the name of the file: curl on Windows does not understand every letter in a path.
     let (Some(dir), Some(name)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str())) else {
         return Err("The program's folder name cannot be used".into());

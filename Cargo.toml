@@ -19,6 +19,7 @@ chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
 
 [build-dependencies]
 embed-resource = "3"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = "s"

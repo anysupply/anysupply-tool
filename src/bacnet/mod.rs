@@ -426,7 +426,7 @@ impl BacnetTool {
                             }
                         }
                         Err(e) => {
-                            // Gets BAC0 again if it was removed in the meantime.
+                            // Unpacks BAC0 again if it was removed in the meantime.
                             setup::start(&self.ctx);
                             self.set_status(e, true);
                         }
@@ -518,11 +518,7 @@ impl BacnetTool {
         if !setup::is_ready() {
             egui::CentralPanel::default().show(ctx, |ui| {
                 ui_util::page_header(ui, "🏢", "BACnet/IP Explorer", "Find BACnet/IP devices, read their values and command points", "bacnet");
-                ui.vertical_centered(|ui| {
-                    ui_util::empty_state(ui, "🏢", "BACnet is not ready yet", "This page needs a download of about 30 MB. It is only done once.");
-                    ui.add_space(16.0);
-                    setup::show(ui);
-                });
+                setup::show(ui);
             });
             return;
         }

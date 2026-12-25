@@ -118,8 +118,6 @@ struct Shell {
     bacnet: Option<bacnet::BacnetTool>,
     opcua: Option<opcua_tool::OpcUaTool>,
     snmp: Option<snmp::SnmpTool>,
-    /// False while the page that gets the program ready is shown.
-    opened: bool,
     show_about: bool,
     /// Topic of the open guide.
     help: Option<&'static str>,
@@ -133,14 +131,6 @@ struct Shell {
     updater: updater::Updater,
     logo: egui::TextureHandle,
     logo_small: egui::TextureHandle,
-}
-
-fn language_switch(ui: &mut egui::Ui) {
-    let mut lang = i18n::current();
-    if ui_util::segmented(ui, &mut lang, &Lang::ALL.map(|l| (l.0, l.2))) {
-        i18n::set(lang);
-        lang.save();
-    }
 }
 
 impl Shell {
@@ -157,28 +147,6 @@ impl Shell {
             self.tool = t;
             self.switched_at = ui_util::now(ctx);
         }
-    }
-
-    /// Shown the first time, while the program gets what it needs.
-    fn prepare(&mut self, ctx: &egui::Context) {
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::TOP), language_switch);
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.12).max(8.0));
-                ui.add(egui::Image::new((self.logo.id(), Vec2::new(220.0, 220.0 / self.logo.aspect_ratio()))));
-                ui.add_space(12.0);
-                ui.label(RichText::new(tr("Getting the program ready")).size(22.0).strong());
-                ui.label(tr("The first time, it downloads what BACnet needs (about 30 MB). After that it opens right away."));
-                ui.add_space(20.0);
-                bacnet::setup::show(ui);
-                ui.add_space(28.0);
-                // Setting the IP may be what it takes to get online.
-                if ui.button(tr("Open the program now")).clicked() {
-                    self.opened = true;
-                }
-                ui.label(RichText::new(tr("Everything except BACnet already works.")).small().weak());
-            });
-        });
     }
 
     fn sidebar(&mut self, ctx: &egui::Context) {
@@ -327,15 +295,6 @@ impl eframe::App for Shell {
         let now = ui_util::now(ctx);
         let start = *self.start.get_or_insert(now);
 
-        if !self.opened {
-            self.opened = bacnet::setup::is_ready();
-            if !self.opened {
-                self.prepare(ctx);
-                ui_util::splash(ctx, &self.logo, (now - start) as f32, 1.9);
-                return;
-            }
-        }
-
         // Create tools lazily, the first time they are opened.
         match self.tool {
             Tool::IpChanger if self.ip.is_none() => self.ip = Some(ip_changer::IpChanger::new(ctx.clone())),
@@ -389,7 +348,11 @@ impl eframe::App for Shell {
                                 ui.close_menu();
                             }
                         });
-                        language_switch(ui);
+                        let mut lang = i18n::current();
+                        if ui_util::segmented(ui, &mut lang, &Lang::ALL.map(|l| (l.0, l.2))) {
+                            i18n::set(lang);
+                            lang.save();
+                        }
                     });
                 });
             });
@@ -504,7 +467,6 @@ fn main() -> eframe::Result<()> {
                 bacnet: None,
                 opcua: None,
                 snmp: None,
-                opened: false,
                 show_about: false,
                 help: None,
                 title: String::new(),
