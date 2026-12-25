@@ -1,6 +1,6 @@
 // Shared look & feel: theme, animated loading widgets, toasts, tables and empty states.
 
-use crate::i18n::{tr, trm};
+use crate::i18n::{self, tr, trm};
 use eframe::egui::{self, Color32, Id, Pos2, Rect, RichText, Rounding, Sense, Shape, Stroke, Vec2};
 
 // ---------------------------------------------------------------- palette
@@ -50,6 +50,12 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.families.entry(prop.clone()).or_default().insert(0, "ui".into());
     }
     if let Some(b) = load(thai_font) {
+        if let Some(marks) = raised_marks(&b) {
+            let tweak = egui::FontTweak { y_offset_factor: -0.14, ..Default::default() };
+            fonts.font_data.insert("thai-marks".into(), egui::FontData { tweak, ..egui::FontData::from_owned(marks) });
+            fonts.families.entry(prop.clone()).or_default().push("thai-marks".into());
+            i18n::raise_marks();
+        }
         fonts.font_data.insert("thai".into(), egui::FontData::from_owned(b));
         fonts.families.entry(prop).or_default().push("thai".into());
     }
@@ -58,6 +64,36 @@ pub fn install_fonts(ctx: &egui::Context) {
         fonts.families.entry(egui::FontFamily::Monospace).or_default().insert(0, "mono".into());
     }
     ctx.set_fonts(fonts);
+}
+
+/// egui does not move a Thai tone mark up when it follows an upper vowel, so the two would cover
+/// each other. This is a copy of the font that has only the five marks, at the code points that
+/// `i18n::raise` uses for them; it is drawn a little higher than the font itself.
+fn raised_marks(font: &[u8]) -> Option<Vec<u8>> {
+    use ab_glyph::Font;
+    let face = ab_glyph::FontRef::try_from_slice(font).ok()?;
+    let mut groups = Vec::new();
+    for (i, mark) in i18n::MARKS.enumerate() {
+        let glyph = face.glyph_id(mark).0 as u32;
+        let code = i18n::RAISED as u32 + i as u32;
+        if glyph == 0 {
+            return None;
+        }
+        groups.extend([code, code, glyph]);
+    }
+    // A cmap table with one subtable in format 12, put at the end of the file.
+    let mut cmap: Vec<u8> = [0u16, 1, 3, 10, 0, 12, 12, 0].iter().flat_map(|v| v.to_be_bytes()).collect();
+    let head = [16 + 4 * groups.len() as u32, 0, groups.len() as u32 / 3];
+    cmap.extend(head.iter().chain(&groups).flat_map(|v| v.to_be_bytes()));
+    let mut out = font.to_vec();
+    out.resize(out.len().next_multiple_of(4), 0);
+    let at = out.len() as u32;
+    let tables = u16::from_be_bytes([out[4], out[5]]) as usize;
+    let entry = (0..tables).map(|i| 12 + 16 * i).find(|&e| out.get(e..e + 4) == Some(b"cmap"))?;
+    out[entry + 8..entry + 12].copy_from_slice(&at.to_be_bytes());
+    out[entry + 12..entry + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    out.extend(cmap);
+    Some(out)
 }
 
 /// Registers the dark and light styles; `ctx.set_theme` then picks one (or follows Windows).
@@ -71,16 +107,16 @@ fn make_style(ctx: &egui::Context, dark: bool) -> egui::Style {
     let mut style = (*ctx.style()).clone();
     style.text_styles = [
         (TextStyle::Heading, FontId::new(21.0, Proportional)),
-        (TextStyle::Body, FontId::new(14.0, Proportional)),
-        (TextStyle::Button, FontId::new(14.0, Proportional)),
-        (TextStyle::Small, FontId::new(11.5, Proportional)),
+        (TextStyle::Body, FontId::new(15.0, Proportional)),
+        (TextStyle::Button, FontId::new(15.0, Proportional)),
+        (TextStyle::Small, FontId::new(12.5, Proportional)),
         (TextStyle::Monospace, FontId::new(13.5, Monospace)),
     ]
     .into();
     let s = &mut style.spacing;
     s.item_spacing = Vec2::new(8.0, 7.0);
     s.button_padding = Vec2::new(11.0, 5.0);
-    s.interact_size.y = 26.0;
+    s.interact_size.y = 28.0;
     s.window_margin = egui::Margin::same(12.0);
     s.menu_margin = egui::Margin::same(8.0);
     s.combo_width = 120.0;
@@ -269,10 +305,10 @@ pub fn status_pill(ui: &mut egui::Ui, color: Color32, text: &str, pulse: bool) {
         });
 }
 
-/// Accent colored button for the main action of a screen.
+/// Accent colored button for the main action of a screen. egui itself fades it when it is disabled.
 pub fn primary_button(ui: &mut egui::Ui, text: &str) -> egui::Response {
     let btn = egui::Button::new(RichText::new(trm(text)).color(Color32::WHITE).strong())
-        .fill(if ui.is_enabled() { ACCENT } else { ACCENT.gamma_multiply(0.4) })
+        .fill(ACCENT)
         .min_size(Vec2::new(0.0, 28.0));
     ui.add(btn)
 }
@@ -288,16 +324,164 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
         .inner
 }
 
-/// Title row at the top of each tool.
-pub fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str) {
+/// Title row at the top of each tool, with a button that opens its guide.
+pub fn page_header(ui: &mut egui::Ui, icon: &str, title: &str, subtitle: &str, help: &'static str) {
     ui.horizontal(|ui| {
         ui.label(RichText::new(icon).size(24.0));
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
-            ui.label(RichText::new(title).heading().strong());
+            ui.label(RichText::new(tr(title)).heading().strong());
             ui.label(RichText::new(tr(subtitle)).small().weak());
         });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(tr("❓ How to use")).clicked() {
+                ui.data_mut(|d| d.insert_temp(Id::new("open_help"), help));
+            }
+        });
     });
+}
+
+/// The guide that was asked for with the button in the header.
+pub fn take_help(ctx: &egui::Context) -> Option<&'static str> {
+    ctx.data_mut(|d| d.remove_temp(Id::new("open_help")))
+}
+
+/// Card for one step of a task: a number, what to do, and the controls for it.
+/// `more` is the switch for settings that are rarely needed.
+pub fn step<R>(ui: &mut egui::Ui, n: u8, title: &str, more: Option<&mut bool>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    card(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+            ui.painter().circle_filled(rect.center(), 11.0, ACCENT);
+            ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, n, egui::FontId::proportional(13.5), Color32::WHITE);
+            ui.label(RichText::new(title).strong().size(16.0));
+            if let Some(open) = more {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui.toggle_value(open, tr("⚙ More settings")));
+            }
+        });
+        add(ui)
+    })
+}
+
+/// A row of `field`s that continues on the next line when the window is narrow.
+pub fn fields<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let size = Vec2::new(ui.available_width(), ui.spacing().interact_size.y);
+    ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::TOP).with_main_wrap(true), |ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        add(ui)
+    })
+    .inner
+}
+
+/// Input with its name above it. Buttons in the same row use an empty name to line up.
+pub fn field<R>(ui: &mut egui::Ui, enabled: bool, name: &str, width: f32, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let font = egui::TextStyle::Small.resolve(ui.style());
+    let name = ui.painter().layout_no_wrap(name.to_string(), font, ui.visuals().weak_text_color());
+    let size = Vec2::new(width.max(name.size().x), 50.0);
+    ui.allocate_ui_with_layout(size, egui::Layout::top_down(egui::Align::Min), |ui| {
+        if !enabled {
+            ui.disable();
+        }
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(name.size().x, 17.0), Sense::hover());
+        let color = ui.visuals().text_color().gamma_multiply(0.75);
+        ui.painter().galley_with_override_text_color(rect.min, name, color);
+        ui.horizontal(add).inner
+    })
+    .inner
+}
+
+/// Number that can be typed or dragged. Looks like the text fields, so that it is clear it can be changed.
+pub fn number(ui: &mut egui::Ui, value: egui::DragValue) -> egui::Response {
+    let old = ui.visuals().widgets.clone();
+    let fill = ui.visuals().extreme_bg_color;
+    let w = &mut ui.visuals_mut().widgets;
+    w.inactive.weak_bg_fill = fill;
+    w.hovered.weak_bg_fill = fill;
+    let r = ui.add(value);
+    ui.visuals_mut().widgets = old;
+    r
+}
+
+/// On / off switch with a text.
+pub fn switch(ui: &mut egui::Ui, on: &mut bool, text: &str) -> egui::Response {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label = ui.painter().layout_no_wrap(text.to_string(), font, ui.visuals().text_color());
+    let size = Vec2::new(40.0 + label.size().x, ui.spacing().interact_size.y);
+    let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, ui.is_enabled(), *on, text));
+    let t = ui.ctx().animate_bool_with_time(resp.id, *on, 0.15);
+    let track = Rect::from_center_size(Pos2::new(rect.left() + 17.0, rect.center().y), Vec2::new(34.0, 18.0));
+    let off = ui.visuals().text_color().gamma_multiply(0.35);
+    ui.painter().rect_filled(track, Rounding::same(9.0), if *on { ACCENT } else { off });
+    ui.painter().circle_filled(Pos2::new(track.left() + 9.0 + 16.0 * t, track.center().y), 6.5, Color32::WHITE);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(track.expand(2.0), Rounding::same(11.0), Stroke::new(1.5f32, ACCENT));
+    }
+    ui.painter().galley(Pos2::new(rect.left() + 40.0, rect.center().y - label.size().y / 2.0), label, ui.visuals().text_color());
+    resp
+}
+
+/// One choice out of a few, all visible. Returns true when the choice was changed.
+pub fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, options: &[(T, &str)]) -> bool {
+    let font = egui::TextStyle::Button.resolve(ui.style());
+    let names: Vec<_> =
+        options.iter().map(|o| ui.painter().layout_no_wrap(o.1.to_string(), font.clone(), ui.visuals().text_color())).collect();
+    let pad = 14.0;
+    let width: f32 = names.iter().map(|n| n.size().x + 2.0 * pad).sum();
+    let (rect, group) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::hover());
+    ui.painter().rect(rect, Rounding::same(8.0), ui.visuals().extreme_bg_color, ui.visuals().widgets.noninteractive.bg_stroke);
+    let mut changed = false;
+    let mut x = rect.left();
+    for (i, (name, (option, text))) in names.into_iter().zip(options).enumerate() {
+        let cell = Rect::from_min_size(Pos2::new(x, rect.top()), Vec2::new(name.size().x + 2.0 * pad, rect.height()));
+        x = cell.right();
+        let resp = ui.interact(cell, group.id.with(i), Sense::click());
+        let selected = *value == *option;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, ui.is_enabled(), selected, *text));
+        let color = if selected {
+            ui.painter().rect_filled(cell.shrink(2.5), Rounding::same(6.0), ACCENT);
+            Color32::WHITE
+        } else {
+            if resp.hovered() || resp.has_focus() {
+                ui.painter().rect_filled(cell.shrink(2.5), Rounding::same(6.0), ACCENT.gamma_multiply(0.14));
+            }
+            ui.visuals().text_color()
+        };
+        ui.painter().galley_with_override_text_color(cell.center() - name.size() / 2.0, name, color);
+        if resp.clicked() && !selected {
+            *value = *option;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Example text for an empty field. (The theme's text colour would make it look like a value.)
+pub fn hint(text: &str) -> RichText {
+    RichText::new(text).weak()
+}
+
+/// Room that is always kept for the values below the top part of a tool.
+const VALUES_HEIGHT: f32 = 140.0;
+
+/// Top part of a tool, above its values. Scrolls when the window is too small for all of it.
+pub fn top_panel(ctx: &egui::Context, id: &'static str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::TopBottomPanel::top(id)
+        .show_separator_line(false)
+        .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin { left: 12.0, right: 12.0, top: 8.0, bottom: 6.0 }))
+        .show(ctx, |ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            let height = (ctx.available_rect().height() - 14.0 - VALUES_HEIGHT).max(120.0);
+            // Without this the panel could not get higher than it was in the last frame.
+            ui.set_max_height(height);
+            egui::ScrollArea::vertical().id_salt(id).max_height(height).auto_shrink([false, true]).show(ui, add);
+        });
 }
 
 // ---------------------------------------------------------------- toasts
@@ -402,6 +586,11 @@ pub fn status_bar(ctx: &egui::Context, id: &str, msg: &str, is_err: bool, busy: 
         toast(ctx, ToastKind::Error, msg);
     }
     ctx.data_mut(|d| d.insert_temp(key, (msg.to_string(), frame)));
+    status_line(ctx, id, msg, is_err, busy);
+}
+
+/// The status bar without toasts, for messages that come and go all the time.
+pub fn status_line(ctx: &egui::Context, id: &str, msg: &str, is_err: bool, busy: bool) {
     egui::TopBottomPanel::bottom(id.to_string())
         .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(10.0, 5.0)))
         .show(ctx, |ui| {
@@ -412,7 +601,7 @@ pub fn status_bar(ctx: &egui::Context, id: &str, msg: &str, is_err: bool, busy: 
                 } else if is_err {
                     ui.label(RichText::new("⚠").color(ERR));
                 } else {
-                    ui.label(RichText::new("✔").color(OK));
+                    ui.label(RichText::new("ℹ").color(ACCENT));
                 }
                 let color = if is_err { ERR } else { ui.visuals().text_color() };
                 ui.add(egui::Label::new(RichText::new(trm(msg)).color(color)).truncate());
@@ -428,7 +617,7 @@ pub fn status_bar(ctx: &egui::Context, id: &str, msg: &str, is_err: bool, busy: 
 
 // ---------------------------------------------------------------- table & inputs
 
-/// Scrollable table with fixed column widths (the last column takes the rest).
+/// Scrollable table. The last column takes the rest; the others get narrower when there is no room.
 /// `cell(row, col)` returns the text for each cell; `selected` highlights a row
 /// and is updated on click. Returns the row that was double-clicked, if any.
 pub fn table(
@@ -444,15 +633,25 @@ pub fn table(
     ui.push_id(id, |ui| {
         let total = ui.available_width();
         let fixed: f32 = cols[..cols.len() - 1].iter().map(|c| c.1).sum();
-        let mut w: Vec<f32> = cols.iter().map(|c| c.1).collect();
-        if let Some(last) = w.last_mut() {
-            *last = (total - fixed - 8.0 * cols.len() as f32).max(80.0);
+        let room = total - 8.0 * cols.len() as f32;
+        let last = cols.last().map_or(0.0, |c| c.1.min(100.0));
+        let scale = ((room - last) / fixed).clamp(0.45, 1.0);
+        let mut w: Vec<f32> = cols.iter().map(|c| c.1 * scale).collect();
+        if let Some(l) = w.last_mut() {
+            *l = (room - fixed * scale).max(60.0);
         }
+        let text_cell = |ui: &mut egui::Ui, width: f32, label: egui::Label| {
+            ui.allocate_ui_with_layout(Vec2::new(width, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                ui.set_min_size(Vec2::new(width, row_h));
+                ui.add_space(6.0);
+                ui.add(label.truncate());
+            });
+        };
         // Header with a subtle background (painted behind the labels).
         let hdr_bg = ui.painter().add(Shape::Noop);
         let hdr = ui.horizontal(|ui| {
             for (i, (name, _)) in cols.iter().enumerate() {
-                ui.add_sized([w[i], row_h], egui::Label::new(RichText::new(tr(name)).strong().small()).truncate());
+                text_cell(ui, w[i], egui::Label::new(RichText::new(tr(name)).strong().small()));
             }
         });
         let hr = Rect::from_min_size(hdr.response.rect.min, Vec2::new(ui.max_rect().width(), row_h));
@@ -464,7 +663,7 @@ pub fn table(
                 let resp = ui
                     .horizontal(|ui| {
                         for (c, width) in w.iter().enumerate() {
-                            ui.add_sized([*width, row_h], egui::Label::new(cell(r, c)).truncate().selectable(false));
+                            text_cell(ui, *width, egui::Label::new(i18n::raise(&cell(r, c))).selectable(false));
                         }
                     })
                     .response;
@@ -575,5 +774,39 @@ mod tests {
     #[test]
     fn csv_row_quotes_everything() {
         assert_eq!(super::csv_row(&["a,b", "say \"hi\"", ""]), "\"a,b\",\"say \"\"hi\"\"\",\"\"\r\n");
+    }
+
+    #[test]
+    fn top_panel_leaves_room_for_the_values() {
+        use super::*;
+        let ctx = egui::Context::default();
+        let input = || egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 500.0))), ..Default::default() };
+        // Height left below the top part when its content is this high.
+        let left = |content: f32| {
+            let mut h = 0.0;
+            for _ in 0..3 {
+                let _ = ctx.run(input(), |ctx| {
+                    top_panel(ctx, "test_top", |ui| {
+                        ui.allocate_space(Vec2::new(100.0, content));
+                    });
+                    h = ctx.available_rect().height();
+                });
+            }
+            h
+        };
+        assert!((left(100.0) - 386.0).abs() < 2.0);
+        assert!((left(900.0) - VALUES_HEIGHT).abs() < 2.0);
+        assert!((left(200.0) - 286.0).abs() < 2.0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn font_with_raised_thai_marks() {
+        use ab_glyph::Font;
+        let font = std::fs::read(r"C:\Windows\Fonts\tahoma.ttf").unwrap();
+        let marks = super::raised_marks(&font).unwrap();
+        let (font, marks) = (ab_glyph::FontRef::try_from_slice(&font).unwrap(), ab_glyph::FontRef::try_from_slice(&marks).unwrap());
+        assert_eq!(marks.glyph_id('\u{F70B}'), font.glyph_id('\u{E49}'));
+        assert_eq!(marks.glyph_id('ก').0, 0);
     }
 }

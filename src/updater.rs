@@ -362,7 +362,7 @@ impl Updater {
                         if !r.notes.is_empty() {
                             ui.add_space(4.0);
                             ui.label(RichText::new(tr("What's new")).strong());
-                            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| ui.label(&r.notes));
+                            egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| ui.label(crate::i18n::raise(&r.notes)));
                         }
                         ui.add_space(10.0);
                         ui.horizontal(|ui| {

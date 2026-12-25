@@ -2,14 +2,17 @@
 // "1. step", "- point", **bold**, and [[text]] for the name of a button or field, which is
 // shown the way it appears on the screen.
 
-use crate::i18n::{current, tr, Lang};
+use crate::i18n::{current, raise, tr, Lang};
 use crate::ui_util::ACCENT;
 use eframe::egui::{self, text::LayoutJob, RichText, TextFormat, TextStyle};
 
 fn guide(l: Lang) -> &'static str {
     match l {
         Lang::English => include_str!("en.txt"),
-        Lang::Thai => include_str!("th.txt"),
+        Lang::Thai => {
+            static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+            TEXT.get_or_init(|| raise(include_str!("th.txt")))
+        }
     }
 }
 

@@ -14,12 +14,12 @@ pub enum Mode {
 }
 
 impl Mode {
-    pub const ALL: [Mode; 3] = [Mode::Rtu, Mode::Tcp, Mode::RtuOverTcp];
+    pub const ALL: [Mode; 3] = [Mode::Tcp, Mode::Rtu, Mode::RtuOverTcp];
     pub fn label(self) -> &'static str {
         match self {
-            Mode::Rtu => "Serial Port (RTU)",
-            Mode::Tcp => "Modbus TCP/IP",
-            Mode::RtuOverTcp => "RTU over TCP/IP",
+            Mode::Rtu => "Serial (RS-485)",
+            Mode::Tcp => "TCP/IP",
+            Mode::RtuOverTcp => "RTU over TCP",
         }
     }
 }

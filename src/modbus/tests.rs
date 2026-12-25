@@ -239,3 +239,19 @@ fn quantity_is_kept_from_address_0() {
     assert_eq!(quantity_from(65535, 10), 1);
     assert_eq!(quantity_from(65530, 10), 6);
 }
+
+#[test]
+fn edited_definition_is_used_only_when_valid() {
+    let ctx = egui::Context::default();
+    let mut m = ModbusPoll::new(ctx.clone());
+    let mut enter = |text: &str| {
+        m.def_edit.addr_text = text.into();
+        let _ = ctx.run(Default::default(), |ctx| m.show(ctx));
+        (m.def.fc, m.def.addr)
+    };
+    assert_eq!(enter("40011"), (3, 10));
+    assert_eq!(enter("nothing"), (3, 10));
+    // A full number also selects the type of data.
+    assert_eq!(enter("30001"), (4, 0));
+    assert_eq!(enter("5"), (4, 4));
+}

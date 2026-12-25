@@ -75,11 +75,11 @@ impl Tool {
 
     fn subtitle(self) -> &'static str {
         match self {
-            Tool::IpChanger => "IPv4, mask, gateway, DNS",
-            Tool::ModbusPoll => "RTU · TCP · RTU over TCP",
-            Tool::Bacnet => "Who-Is · objects · commands",
-            Tool::OpcUa => "Browse · watch · write",
-            Tool::Snmp => "Get · Walk · Set",
+            Tool::IpChanger => "Set the IP of this computer",
+            Tool::ModbusPoll => "Read and write registers",
+            Tool::Bacnet => "Find devices, command points",
+            Tool::OpcUa => "Watch and write server values",
+            Tool::Snmp => "Network devices, UPS, printers",
         }
     }
 
@@ -107,8 +107,8 @@ impl Tool {
 
 /// (topic in the guide, name in the Help menu)
 fn help_topics() -> Vec<(&'static str, String)> {
-    let tools = Tool::ALL.iter().map(|t| (t.help(), format!("{}  {}", t.icon(), t.short())));
-    tools.chain([("general", format!("☰  {}", tr("General menus")))]).collect()
+    let tools = Tool::ALL.iter().map(|t| (t.help(), format!("{}  {}", t.icon(), tr(t.short()))));
+    tools.chain([("general", format!("☰  {}", tr("General")))]).collect()
 }
 
 struct Shell {
@@ -125,6 +125,7 @@ struct Shell {
     theme: ThemePreference,
     theme_applied: Option<ThemePreference>,
     nav_expanded: bool,
+    narrow: bool,
     start: Option<f64>,
     switched_at: f64,
     updater: updater::Updater,
@@ -153,7 +154,7 @@ impl Shell {
             .fill(ctx.style().visuals.extreme_bg_color)
             .inner_margin(egui::Margin::symmetric(8.0, 10.0));
         let collapsed = egui::SidePanel::left("nav_collapsed").resizable(false).exact_width(60.0).frame(frame);
-        let expanded = egui::SidePanel::left("nav_expanded").resizable(false).exact_width(210.0).frame(frame);
+        let expanded = egui::SidePanel::left("nav_expanded").resizable(false).exact_width(236.0).frame(frame);
         egui::SidePanel::show_animated_between(ctx, self.nav_expanded, collapsed, expanded, |ui, t| {
             // Toggle button.
             let toggle = ui.add(egui::Button::new(RichText::new("☰").size(18.0)).frame(false));
@@ -166,7 +167,7 @@ impl Shell {
             let mut target = None;
             for tool in Tool::ALL {
                 let selected = tool == self.tool;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 46.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.0), Sense::click());
                 let hover = ui.ctx().animate_bool_with_time(resp.id, resp.hovered(), 0.15);
                 if hover > 0.0 && !selected {
                     ui.painter().rect_filled(rect, Rounding::same(9.0), ACCENT.gamma_multiply(0.10 * hover));
@@ -191,16 +192,16 @@ impl Shell {
                     ui.painter().text(
                         egui::pos2(x, rect.center().y - 8.0),
                         egui::Align2::LEFT_CENTER,
-                        tool.short(),
-                        egui::FontId::proportional(14.5),
+                        tr(tool.short()),
+                        egui::FontId::proportional(15.5),
                         text_color.gamma_multiply(t),
                     );
                     ui.painter().text(
                         egui::pos2(x, rect.center().y + 9.0),
                         egui::Align2::LEFT_CENTER,
                         tr(tool.subtitle()),
-                        egui::FontId::proportional(11.0),
-                        ui.visuals().weak_text_color().gamma_multiply(t),
+                        egui::FontId::proportional(12.0),
+                        ui.visuals().text_color().gamma_multiply(0.7 * t),
                     );
                 }
                 let resp = if t < 0.5 { resp.on_hover_text(tool.name()) } else { resp };
@@ -328,69 +329,40 @@ impl eframe::App for Shell {
                     ui.add(egui::Image::new((self.logo_small.id(), Vec2::new(48.0, 22.0))));
                     ui.label(RichText::new(tr("ANYSUPPLY")).strong().color(ACCENT).size(15.0));
                     ui.add_space(8.0);
-                    ui.menu_button(tr("File"), |ui| {
-                        if ui.button(tr("Exit")).clicked() {
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                        }
-                    });
-                    ui.menu_button(tr("Tools"), |ui| {
-                        for t in Tool::ALL {
-                            if ui.radio(self.tool == t, format!("{}  {}", t.icon(), t.name())).clicked() {
-                                self.switch(ctx, t);
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                    if self.tool == Tool::ModbusPoll {
-                        if let Some(m) = self.modbus.as_mut() {
-                            m.menus(ui);
-                        }
-                    }
-                    ui.menu_button(tr("View"), |ui| {
-                        ui.label(RichText::new(tr("Theme")).small().weak());
-                        for (t, icon, name) in THEMES {
-                            if ui.radio(self.theme == t, format!("{icon}  {}", tr(name))).clicked() {
-                                self.theme = t;
-                                ui.close_menu();
-                            }
-                        }
-                        ui.separator();
-                        ui.label(RichText::new(if cfg!(target_os = "macos") { tr("Cmd+Shift+L  toggle light / dark") } else { tr("Ctrl+Shift+L  toggle light / dark") }).small().weak());
-                    });
-                    // In both languages, so that it can be found after a wrong choice.
-                    ui.menu_button("Language / ภาษา", |ui| {
-                        for (l, _, name) in Lang::ALL {
-                            if ui.radio(i18n::current() == l, name).clicked() {
-                                i18n::set(l);
-                                l.save();
-                                ui.close_menu();
-                            }
-                        }
-                    });
-                    ui.menu_button(tr("Help"), |ui| {
-                        ui.label(RichText::new(tr("How to use")).small().weak());
-                        for (id, name) in help_topics() {
-                            if ui.button(name).clicked() {
-                                self.help = Some(id);
-                                ui.close_menu();
-                            }
-                        }
-                        ui.separator();
-                        if ui.button(tr("Check for updates…")).clicked() {
-                            self.updater.open();
-                            ui.close_menu();
-                        }
-                        if ui.button(tr("About")).clicked() {
-                            self.show_about = true;
-                            ui.close_menu();
-                        }
-                    });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(RichText::new(format!("{}  {}", self.tool.icon(), self.tool.name())).weak());
+                        ui.menu_button(tr("Help"), |ui| {
+                            ui.label(RichText::new(tr("How to use")).small().weak());
+                            for (id, name) in help_topics() {
+                                if ui.button(name).clicked() {
+                                    self.help = Some(id);
+                                    ui.close_menu();
+                                }
+                            }
+                            ui.separator();
+                            if ui.button(tr("Check for updates…")).clicked() {
+                                self.updater.open();
+                                ui.close_menu();
+                            }
+                            if ui.button(tr("About")).clicked() {
+                                self.show_about = true;
+                                ui.close_menu();
+                            }
+                        });
+                        let mut lang = i18n::current();
+                        if ui_util::segmented(ui, &mut lang, &Lang::ALL.map(|l| (l.0, l.2))) {
+                            i18n::set(lang);
+                            lang.save();
+                        }
                     });
                 });
             });
 
+        // A small window needs the room for the tool. The list can still be opened with its button.
+        let narrow = ctx.screen_rect().width() < 1000.0;
+        if narrow != self.narrow {
+            self.narrow = narrow;
+            self.nav_expanded = !narrow;
+        }
         self.sidebar(ctx);
         let content = ctx.available_rect();
 
@@ -440,6 +412,9 @@ impl eframe::App for Shell {
                 }
             });
 
+        if let Some(topic) = ui_util::take_help(ctx) {
+            self.help = Some(topic);
+        }
         help::window(ctx, &mut self.help, &help_topics());
         self.updater.window(ctx);
 
@@ -459,12 +434,16 @@ fn window_icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result<()> {
+    #[cfg(windows)]
+    if let Some(code) = ip_changer::run_helper(&std::env::args().skip(1).collect::<Vec<_>>()) {
+        std::process::exit(code);
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("ANYSUPPLY Tool")
             .with_icon(window_icon())
             .with_inner_size([1100.0, 700.0])
-            .with_min_inner_size([720.0, 480.0]),
+            .with_min_inner_size([820.0, 600.0]),
         ..Default::default()
     };
     eframe::run_native(
@@ -493,6 +472,7 @@ fn main() -> eframe::Result<()> {
                 theme: load_theme(),
                 theme_applied: None,
                 nav_expanded: true,
+                narrow: false,
                 start: None,
                 switched_at: -10.0,
                 updater: updater::Updater::new(cc.egui_ctx.clone()),

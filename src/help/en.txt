@@ -1,15 +1,15 @@
 # ip
 Changes the IP address, subnet mask, gateway and DNS of this computer.
 ## Set a fixed IP
-1. Choose the [[Network adapter]].
-2. Select [[Use the following IP address:]] and fill in **IP address**, **Subnet mask** and **Default gateway**. The gateway may be left empty.
+1. Under [[Choose the network adapter]], pick the adapter the cable or Wi-Fi uses.
+2. Under **IP address** choose [[Set it myself]] and fill in **IP address**, **Subnet mask** and **Default gateway**. The gateway may be left empty.
 3. Fill in [[Preferred DNS server]] if you need the internet. A fixed IP cannot use automatic DNS.
-4. Press [[  ✔  Apply  ]].
+4. Press [[  ✔  Apply  ]] at the bottom.
 ## Go back to automatic (DHCP)
-1. Select [[Obtain an IP address automatically]] and [[Obtain DNS server address automatically]].
+1. Choose [[Automatic (DHCP)]] for the IP address and [[Automatic]] for DNS.
 2. Press [[  ✔  Apply  ]].
 ## Good to know
-- Windows: the program must run as Administrator. Press [[Restart as Admin]] if the yellow bar is shown.
+- Windows: administrator permission is asked only once. Press [[Allow once]] on the yellow bar, or just apply.
 - macOS: the system asks for an administrator password when you apply.
 - Changing the IP can interrupt connections that are open.
 - [[⟳  Reload]] shows the current settings again and drops what you typed.
@@ -17,38 +17,38 @@ Changes the IP address, subnet mask, gateway and DNS of this computer.
 # modbus
 Reads and writes values of Modbus devices over Serial RTU, Modbus TCP/IP or RTU over TCP/IP.
 ## Read values
-1. Press [[Connection...]], choose the type, enter the IP address or serial port and press [[OK]]. The program connects at once.
-2. Press [[Read/Write Definition...]] and set **Slave ID**, **Function**, **Address** and [[Quantity:]].
-3. Values appear in the table and are read again at every [[Scan rate [ms]:]].
-## Which function and address
+1. [[Connect to the device]]: choose the type and enter the IP address or serial port.
+2. [[Choose what to read]]: set **Slave ID**, [[Type of data]], [[First address]] and [[How many]].
+3. Press [[▶ Connect]]. The values appear below and are read again all the time.
+- Changes in step 2 are used at once. To change step 1, press [[⏹ Disconnect]] first.
+## Which type of data and address
 - **01** Coil (0x), **02** Discrete Input (1x), **03** Holding Register (4x), **04** Input Register (3x).
-- Enter a short number for the chosen function: function 01 with **2** is **modbus:2** in Niagara, function 03 with **1** is **40001**.
-- A full number such as **40001** or **30001** also selects the function.
-- If the device manual counts from 0, clear [[First address is 1]].
+- Enter a short number for the chosen type: 01 with **2** is **modbus:2** in Niagara, 03 with **1** is **40001**.
+- A full number such as **40001** or **30001** also selects the type.
+- If the device manual counts from 0, turn off [[First address is 1]] in [[⚙ More settings]].
 ## Write a value
-- Double-click a value in the table (function 01 or 03), or press [[✏ Write...]]. Enter the new value and press [[Send]].
-- Or use the [[Functions]] menu: 05, 06, 15 and 16.
+- Click a value in the table (type 01 or 03), or press [[✏ Write...]]. Enter the new value and press [[Write]].
+- To write several values at once, use [[More ⏷]].
 - Writing changes the real device. Check the address first.
-## Menus
-- [[Connection]]: connect with settings, connect at once, disconnect.
-- [[Setup]]: what is read, and reset of the Tx / Err counters.
-- [[Functions]]: write commands, and [[Communication Traffic]] with the bytes sent and received.
-- [[Display]]: number format. 32-bit values use two registers; try **AB CD** and **CD AB** if a value looks wrong.
+## Other settings
+- [[⚙ More settings]]: how often to read, how long to wait for an answer, and serial settings.
+- [[Show as:]] sets the number format. 32-bit values use two registers; try **AB CD** and **CD AB** if a value looks wrong.
+- [[More ⏷]] > [[Communication Traffic]] shows the bytes sent and received.
 ## If it does not work
 - **Timeout Error**: check the Slave ID, IP address or serial settings, and the cable.
-- **Illegal Data Address** (02): the device does not have this address. Set the quantity to 1 and check the function and address.
-- **Illegal Function** (01): the device does not support this function.
+- **Illegal Data Address** (02): the device does not have this address. Read 1 value and check the type and address.
+- **Illegal Function** (01): the device does not support this type of data.
 
 # bacnet
 Finds BACnet/IP devices, lists their objects, reads values and commands points.
 ## Find devices
-1. Choose your network from [[Subnets]], or keep 255.255.255.255.
-2. Press [[🔍 Who-Is]]. Devices that answer are listed on the left.
-3. If a device does not appear, enter its IP address in [[Add by IP:]] and press [[Add]].
+1. Choose your [[Network]], or keep [[All networks]].
+2. Press [[🔍 Find devices]]. Devices that answer are listed on the left.
+3. If a device does not appear, enter its IP address under [[Or enter the IP of a device]] and press [[Add]].
 ## Read values
-1. Double-click a device to read its objects with name, value, units and status.
-2. [[⟳ Refresh]] reads the values again. Tick [[Auto refresh every]] to repeat this.
-3. [[Filter:]] finds objects by name or number. [[Copy CSV]] copies the table for Excel.
+1. Select a device and press the blue button, or double-click it, to read its objects with name, value, units and status.
+2. [[⟳ Refresh]] reads the values again. Turn on [[Repeat every]] to do this all the time.
+3. [[🔍 Name or number]] finds objects. [[More ⏷]] > [[Copy CSV]] copies the table for Excel.
 ## Write a value or command a point
 1. Double-click an object, or select it and press [[✏ Write...]]
 2. Enter the new value, or choose [[On]] / [[Off]], and choose the [[Priority:]]
@@ -57,28 +57,28 @@ Finds BACnet/IP devices, lists their objects, reads values and commands points.
 - A value stays at its priority until you choose the same priority and press [[Release]]. Then the controller decides again.
 - Inputs usually refuse to be written.
 ## Read any property
-1. Select a device, then double-click an object. Its type and number are filled in below the table.
-2. Choose the property and press [[Read]]. Tick [[Index]] to read one item of a list.
-## Engine
+1. Choose [[More ⏷]] > [[Read any property]]. A row opens below the table; double-click an object to fill it in.
+2. Choose the property and press [[Read]]. Turn on [[Index]] to read one item of a list.
+## Engine (in More settings)
 - [[Built-in]] works without installing anything.
 - **BAC0 (Python)** can help when a device sends long answers or is behind a router. Press [[⬇ Install BAC0]] the first time; it needs Python 3.10 or newer and the internet.
 ## If it does not work
-- The computer must be in the same subnet as the devices to find them with Who-Is.
+- The computer must be in the same subnet as the devices to find them.
 - Close other BACnet programs, because they use the same port (UDP 47808).
 - Allow the program in the firewall.
 
 # opcua
 Connects to an OPC UA server, shows its structure, watches values and writes them.
 ## Connect
-1. Enter the **Endpoint URL**, for example opc.tcp://192.168.1.10:4840
-2. Press [[Get Endpoints]] and choose the [[Security:]] the server offers.
-3. Tick [[User / password]] if the server needs a login.
-4. Press [[🔗 Connect]].
+1. Enter the [[Address of the server]], for example opc.tcp://192.168.1.10:4840
+2. Turn on [[Server needs a login]] if you have a user name and password.
+3. Press [[▶ Connect]].
+4. If the server refuses, open [[⚙ More settings]], press [[Get Endpoints]] and choose the [[Security]] it offers.
 ## Watch values
-1. Open the folders in [[Address space]] on the left.
+1. Open the folders in [[Values on the server]] on the left.
 2. Click an item to see its [[Attributes]]. Double-click a variable to add it to the [[Watch list]].
-3. Or type a **NodeId** such as ns=2;s=Channel1.Device1.Tag1 and press [[Add]].
-4. [[Read every]] sets how often the values are read. [[Copy CSV]] copies the list.
+3. Or use [[More ⏷]] > [[Add by NodeId]] and type a NodeId such as ns=2;s=Channel1.Device1.Tag1
+4. [[Repeat every]] sets how often the values are read. [[More ⏷]] > [[Copy CSV]] copies the list.
 ## Write a value
 1. Double-click a value in the [[Watch list]], or select a variable in the tree and press [[✏ Write...]] next to [[Attributes]].
 2. Enter the new value and press [[Write]]. [[Value now:]] shows what the server has after that.
@@ -90,14 +90,14 @@ Connects to an OPC UA server, shows its structure, watches values and writes the
 # snmp
 Reads and writes values of network devices, UPS and printers with SNMP v1 or v2c.
 ## Read values
-1. Enter [[Agent IP:]], [[Version:]] and **Community** (often **public**).
-2. Enter an **OID** or choose one from [[Presets]].
-3. Press one of the buttons:
-- **Get** reads exactly this OID, for example 1.3.6.1.2.1.1.5.0
+1. Enter the [[IP address of the device]] and **Community** (often **public**).
+2. Choose from [[Common values]], or enter an **OID**.
+3. Press [[▶ Read]]. It reads one value or the whole group, whichever fits the OID.
+- [[More ⏷]] has the SNMP commands themselves: **Get** reads exactly this OID, for example 1.3.6.1.2.1.1.5.0
 - **Get Next** reads the next OID and moves on to it.
-- **Walk** reads everything below the OID, up to [[Max:]].
+- **Walk** reads everything below the OID, up to [[Most values to read]] in [[⚙ More settings]].
 ## Work with the table
-- [[⟳ Refresh values]] reads all rows again. Tick [[Auto refresh every]] to repeat this.
+- [[⟳ Refresh]] reads all rows again. Turn on [[Repeat every]] to do this all the time.
 - Double-click a row to put its OID in the field.
 - [[Copy CSV]] copies the table for Excel.
 ## Write a value
@@ -110,14 +110,13 @@ Reads and writes values of network devices, UPS and printers with SNMP v1 or v2c
 - SNMP v3 is not supported.
 
 # general
-What the menus at the top of the window do.
-## Menus
-- [[File]]: close the program.
-- [[Tools]]: choose a tool. The list on the left does the same; ☰ makes it smaller.
-- [[View]]: theme (system, light or dark).
-- **Language / ภาษา**: English or Thai. The program remembers your choice.
-- [[Help]]: this guide, updates and version.
-- Modbus Poll adds its own menus while it is open.
+How the window is laid out.
+## Where things are
+- The list on the left chooses the tool. ☰ makes the list smaller.
+- Every tool works from top to bottom: fill in step 1, then step 2. The values appear below.
+- [[⚙ More settings]] shows settings that are rarely needed. [[More ⏷]] has more commands.
+- **ไทย / EN** at the top right changes the language. The program remembers your choice.
+- [[Help]] has this guide, updates and the version. The three buttons at the bottom left choose the theme.
 ## Updates
 - The program looks for a new version when it starts and shows what is new.
 - [[Remind me later]] asks again at the next start. [[Cancel]] hides that version.

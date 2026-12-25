@@ -2,7 +2,7 @@
 // browse the address space, read node attributes, poll a watch list and write values.
 
 use crate::i18n::{tr, trm};
-use crate::ui_util;
+use crate::ui_util::{self, field, fields, number, switch};
 use crate::write_box::{invalid, parse, parse_bool, parse_float, WriteBox};
 use eframe::egui;
 use opcua::client::{ClientBuilder, IdentityToken, Password, Session};
@@ -543,6 +543,7 @@ pub struct OpcUaTool {
     url: String,
     endpoints: Vec<EndpointChoice>,
     endpoint: EndpointChoice,
+    advanced: bool,
     use_user: bool,
     user: String,
     password: String,
@@ -577,6 +578,7 @@ impl OpcUaTool {
             url: "opc.tcp://192.168.1.10:4840".into(),
             endpoints: vec![EndpointChoice::none()],
             endpoint: EndpointChoice::none(),
+            advanced: false,
             use_user: false,
             user: String::new(),
             password: String::new(),
@@ -596,7 +598,7 @@ impl OpcUaTool {
             auto_ms: 1000,
             next_auto: Instant::now(),
             reading: false,
-            status: "Enter the server endpoint URL and press Connect".into(),
+            status: "Enter the address of the server and press Connect".into(),
             is_err: false,
             ctx: ctx.clone(),
         }
@@ -730,6 +732,8 @@ impl OpcUaTool {
         let (mut open, mut send) = (true, false);
         egui::Window::new(tr("Write a value"))
             .id(egui::Id::new("opc_write"))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -844,6 +848,60 @@ impl OpcUaTool {
             .body(|ui| self.tree(ui, &c.node_id));
     }
 
+    fn connection_ui(&mut self, ui: &mut egui::Ui) {
+        let connected = self.connected.is_some();
+        let free = !connected && !self.connecting;
+        let mut connect = false;
+        fields(ui, |ui| {
+            field(ui, free, tr("Address of the server"), 310.0, |ui| {
+                let r = ui_util::text(ui, &mut self.url, 300.0);
+                connect = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            if free {
+                field(ui, true, "", 150.0, |ui| switch(ui, &mut self.use_user, tr("Server needs a login")));
+            }
+            if self.use_user {
+                field(ui, free, tr("User"), 120.0, |ui| ui_util::text(ui, &mut self.user, 110.0));
+                field(ui, free, tr("Password"), 120.0, |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(110.0).margin(egui::vec2(6.0, 4.0)));
+                });
+            }
+            field(ui, true, "", 240.0, |ui| {
+                if connected {
+                    if ui.button(tr("⏹ Disconnect")).clicked() {
+                        let _ = self.cmd.send(Cmd::Disconnect);
+                    }
+                    ui_util::status_pill(ui, ui_util::OK, "Connected", true);
+                } else {
+                    ui.add_enabled_ui(free, |ui| connect |= ui_util::primary_button(ui, "▶ Connect").clicked());
+                    if self.connecting {
+                        ui_util::status_pill(ui, ui_util::WARN, "Connecting", true);
+                    }
+                }
+            });
+        });
+        if self.advanced {
+            fields(ui, |ui| {
+                field(ui, free, tr("Security"), 440.0, |ui| {
+                    egui::ComboBox::from_id_salt("opc_ep").selected_text(self.endpoint.label()).width(230.0).show_ui(ui, |ui| {
+                        for e in self.endpoints.clone() {
+                            let l = e.label();
+                            ui.selectable_value(&mut self.endpoint, e, l);
+                        }
+                    });
+                    if ui.button(tr("Get Endpoints")).clicked() {
+                        let _ = self.cmd.send(Cmd::Endpoints(self.url.clone()));
+                        self.set_status("Requesting endpoints ...", false);
+                    }
+                });
+                field(ui, free, tr("Wait for an answer"), 100.0, |ui| number(ui, egui::DragValue::new(&mut self.timeout_ms).range(1000..=60000).suffix(" ms")));
+            });
+        }
+        if connect && free {
+            self.connect();
+        }
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         self.process_events();
         let connected = self.connected.is_some();
@@ -858,60 +916,35 @@ impl OpcUaTool {
 
         let busy = self.connecting || !self.pending.is_empty();
         ui_util::status_bar(ctx, "opc_status", &self.status, self.is_err, busy);
-        egui::TopBottomPanel::top("opc_top").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui_util::page_header(ui, "🏭", "OPC UA Client", "Browse the address space, watch and write values");
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Endpoint URL:"));
-                ui_util::text(ui, &mut self.url, 260.0);
-                if ui.button(tr("Get Endpoints")).clicked() {
-                    let _ = self.cmd.send(Cmd::Endpoints(self.url.clone()));
-                    self.set_status("Requesting endpoints ...", false);
-                }
-                ui.label(tr("Security:"));
-                egui::ComboBox::from_id_salt("opc_ep").selected_text(self.endpoint.label()).width(230.0).show_ui(ui, |ui| {
-                    for e in self.endpoints.clone() {
-                        let l = e.label();
-                        ui.selectable_value(&mut self.endpoint, e, l);
-                    }
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.use_user, tr("User / password"));
-                ui.add_enabled_ui(self.use_user, |ui| {
-                    ui_util::text(ui, &mut self.user, 110.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.password).password(true).desired_width(110.0));
-                });
-                ui.label(tr("Timeout:"));
-                ui.add(egui::DragValue::new(&mut self.timeout_ms).range(1000..=60000).suffix(" ms"));
-                if connected {
-                    if ui.button(tr("Disconnect")).clicked() {
-                        let _ = self.cmd.send(Cmd::Disconnect);
-                    }
-                    ui_util::status_pill(ui, ui_util::OK, "Connected", true);
-                } else {
-                    ui.add_enabled_ui(!self.connecting, |ui| {
-                        if ui_util::primary_button(ui, "🔗 Connect").clicked() {
-                            self.connect();
-                        }
-                    });
-                    if self.connecting {
-                        ui_util::spinner(ui, 20.0);
-                    }
-                }
-            });
-            ui.add_space(2.0);
+        ui_util::top_panel(ctx, "opc_top", |ui| {
+            ui_util::page_header(ui, "🏭", "OPC UA Client", "Watch and write the values of an OPC UA server", "opcua");
+            let mut more = self.advanced;
+            ui_util::step(ui, 1, tr("Connect to the server"), Some(&mut more), |ui| self.connection_ui(ui));
+            self.advanced = more;
         });
 
+        let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(12.0, 4.0));
+        if !connected && self.watch.is_empty() {
+            egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                if self.connecting {
+                    ui_util::loading_state(ui, &format!("Connecting to {}", self.url), None);
+                } else {
+                    ui_util::empty_state(ui, "🏭", "Not connected yet", "Enter the address of the server and press Connect. Its folders and values appear here.");
+                }
+            });
+            return;
+        }
+
         egui::SidePanel::left("opc_tree").resizable(true).default_width(300.0).show(ctx, |ui| {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.strong(tr("Address space"));
+                ui.strong(tr("Values on the server"));
                 if connected && ui.small_button("⟳").on_hover_text(tr("Reload tree")).clicked() {
                     self.children.clear();
                     self.pending.clear();
                 }
             });
+            ui.label(egui::RichText::new(tr("Double-click a value 🔹 to watch it")).small().weak());
             ui.separator();
             egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
                 if connected {
@@ -923,7 +956,11 @@ impl OpcUaTool {
             });
         });
 
-        egui::TopBottomPanel::bottom("opc_attrs").resizable(true).default_height(170.0).show(ctx, |ui| {
+        let has_attrs = connected && self.selected.is_some();
+        // Never more than half, so that the watch list stays in view.
+        let half = ctx.available_rect().height() / 2.0;
+        egui::TopBottomPanel::bottom("opc_attrs").resizable(true).default_height(170.0).max_height(half).show_animated(ctx, has_attrs, |ui| {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.strong(tr("Attributes"));
                 if let Some(n) = self.selected.clone() {
@@ -960,73 +997,81 @@ impl OpcUaTool {
             });
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
                 ui.strong(tr("Watch list"));
-                ui.label(tr("NodeId:"));
-                let r = ui_util::text(ui, &mut self.add_node, 170.0).on_hover_text(tr("e.g. ns=2;s=Channel1.Device1.Tag1 or ns=3;i=1001"));
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                if ui.button(tr("Add")).clicked() || enter {
-                    match NodeId::from_str(self.add_node.trim()) {
-                        Ok(n) => {
-                            let name = n.to_string();
-                            self.add_watch(n, name);
-                        }
-                        Err(_) => self.set_status(format!("Invalid NodeId '{}'", self.add_node), true),
-                    }
-                }
-                ui.separator();
-                ui.checkbox(&mut self.auto, tr("Read every"));
-                ui.add(egui::DragValue::new(&mut self.auto_ms).range(100..=3_600_000).suffix(" ms"));
-                if ui.add_enabled(connected && !self.reading, egui::Button::new(tr("Read now"))).clicked() {
-                    self.reading = true;
-                    let _ = self.cmd.send(Cmd::Read(self.watch.iter().map(|w| w.node.clone()).collect()));
-                }
                 let row = self.watch_sel.and_then(|i| self.watch.get(i)).map(|w| (w.node.clone(), w.name.clone()));
                 let b = ui.add_enabled(connected && row.is_some(), egui::Button::new(tr("✏ Write...")));
                 if b.on_hover_text(tr("Or double-click a value")).clicked() {
-                    let (node, name) = row.unwrap();
+                    let (node, name) = row.clone().unwrap();
                     self.open_write(node, name);
                 }
-                if ui.button(tr("Remove")).clicked() {
+                if ui.add_enabled(row.is_some(), egui::Button::new(tr("Remove"))).clicked() {
                     if let Some(i) = self.watch_sel.take() {
                         if i < self.watch.len() {
                             self.watch.remove(i);
                         }
                     }
                 }
-                if ui.button(tr("Clear")).clicked() {
-                    self.watch.clear();
-                    self.watch_sel = None;
-                }
-                if ui.button(tr("Copy CSV")).clicked() {
-                    let mut s = ui_util::csv_row(&["Name", "NodeId", "Value", "Type", "Status", "Timestamp"]);
-                    for w in &self.watch {
-                        s += &ui_util::csv_row(&[
-                            w.name.to_string(),
-                            w.node.to_string(),
-                            w.v.value.to_string(),
-                            w.v.vtype.to_string(),
-                            w.v.status.to_string(),
-                            w.v.time.to_string(),
-                        ]);
+                switch(ui, &mut self.auto, tr("Repeat every"));
+                number(ui, egui::DragValue::new(&mut self.auto_ms).range(100..=3_600_000).suffix(" ms"));
+                ui.menu_button(tr("More ⏷"), |ui| {
+                    if ui.add_enabled(connected && !self.reading, egui::Button::new(tr("Read now"))).clicked() {
+                        self.reading = true;
+                        let _ = self.cmd.send(Cmd::Read(self.watch.iter().map(|w| w.node.clone()).collect()));
+                        ui.close_menu();
                     }
-                    ui.ctx().copy_text(s);
-                }
+                    if ui.button(tr("Copy CSV")).clicked() {
+                        let mut s = ui_util::csv_row(&["Name", "NodeId", "Value", "Type", "Status", "Timestamp"]);
+                        for w in &self.watch {
+                            s += &ui_util::csv_row(&[
+                                w.name.to_string(),
+                                w.node.to_string(),
+                                w.v.value.to_string(),
+                                w.v.vtype.to_string(),
+                                w.v.status.to_string(),
+                                w.v.time.to_string(),
+                            ]);
+                        }
+                        ui.ctx().copy_text(s);
+                        ui.close_menu();
+                    }
+                    if ui.button(tr("Clear")).clicked() {
+                        self.watch.clear();
+                        self.watch_sel = None;
+                        ui.close_menu();
+                    }
+                    ui.separator();
+                    ui.label(tr("Add by NodeId"));
+                    ui.horizontal(|ui| {
+                        let r = ui_util::text(ui, &mut self.add_node, 200.0).on_hover_text(tr("e.g. ns=2;s=Channel1.Device1.Tag1 or ns=3;i=1001"));
+                        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                        if ui.button(tr("Add")).clicked() || enter {
+                            match NodeId::from_str(self.add_node.trim()) {
+                                Ok(n) => {
+                                    let name = n.to_string();
+                                    self.add_watch(n, name);
+                                    ui.close_menu();
+                                }
+                                Err(_) => self.set_status(format!("Invalid NodeId '{}'", self.add_node), true),
+                            }
+                        }
+                    });
+                });
             });
             if self.connecting {
                 ui_util::loading_state(ui, &format!("Connecting to {}", self.url), None);
                 return;
             }
             if self.watch.is_empty() {
-                ui_util::empty_state(ui, "🏭", "Watch list is empty", "Double-click a variable in the tree, or type a NodeId and press Add");
+                ui_util::empty_state(ui, "👈", "Choose the values to watch", "Open a folder on the left and double-click a value");
                 return;
             }
             let rows = &self.watch;
             let dbl = ui_util::table(
                 ui,
                 "opc_watch",
-                &[("Name", 150.0), ("NodeId", 180.0), ("Value", 140.0), ("Type", 70.0), ("Status", 90.0), ("Source time", 150.0)],
+                &[("Name", 150.0), ("NodeId", 160.0), ("Value", 130.0), ("Type", 95.0), ("Status", 75.0), ("Source time", 150.0)],
                 rows.len(),
                 &mut self.watch_sel,
                 |r, c| {

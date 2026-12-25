@@ -12,7 +12,7 @@ pub enum Lang {
 }
 
 impl Lang {
-    pub const ALL: [(Lang, &'static str, &'static str); 2] = [(Lang::English, "en", "English"), (Lang::Thai, "th", "ไทย")];
+    pub const ALL: [(Lang, &'static str, &'static str); 2] = [(Lang::English, "en", "EN"), (Lang::Thai, "th", "ไทย")];
 
     fn file() -> Option<std::path::PathBuf> {
         crate::ui_util::data_dir("APPDATA").map(|d| d.join("language.txt"))
@@ -20,7 +20,23 @@ impl Lang {
 
     pub fn load() -> Lang {
         let s = Lang::file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        Lang::ALL.iter().find(|l| l.1 == s.trim()).map_or(Lang::English, |l| l.0)
+        Lang::ALL.iter().find(|l| l.1 == s.trim()).map_or_else(Lang::of_system, |l| l.0)
+    }
+
+    /// Used until a language is chosen: Thai when Windows is set to Thailand.
+    fn of_system() -> Lang {
+        #[cfg(windows)]
+        {
+            extern "system" {
+                fn GetUserDefaultLCID() -> u32;
+            }
+            const LANG_THAI: u32 = 0x1e;
+            // SAFETY: takes no arguments and only returns a number.
+            if unsafe { GetUserDefaultLCID() } & 0x3ff == LANG_THAI {
+                return Lang::Thai;
+            }
+        }
+        Lang::English
     }
 
     pub fn save(self) {
@@ -41,14 +57,48 @@ pub fn current() -> Lang {
     if THAI.load(Ordering::Relaxed) { Lang::Thai } else { Lang::English }
 }
 
+/// The Thai marks that stand above an upper vowel, and the first of the five private code points
+/// under which `ui_util::raised_marks` offers them in a higher position.
+pub const MARKS: std::ops::RangeInclusive<char> = '\u{E48}'..='\u{E4C}';
+pub const RAISED: char = '\u{F70A}';
+static RAISE: AtomicBool = AtomicBool::new(false);
+
+/// The font for raised marks is loaded.
+pub fn raise_marks() {
+    RAISE.store(true, Ordering::Relaxed);
+}
+
+/// Text as it has to be drawn, so that tone marks do not cover upper vowels. Only for the screen.
+pub fn raise(s: &str) -> String {
+    if RAISE.load(Ordering::Relaxed) { raised(s) } else { s.to_string() }
+}
+
+fn raised(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut before = ' ';
+    let mut it = s.chars().peekable();
+    while let Some(c) = it.next() {
+        let above = matches!(before, '\u{E31}' | '\u{E34}'..='\u{E37}' | '\u{E47}' | '\u{E4D}') || it.peek() == Some(&'\u{E33}');
+        let up = MARKS.contains(&c) && above;
+        out.push(if up { char::from_u32(RAISED as u32 + c as u32 - *MARKS.start() as u32).unwrap_or(c) } else { c });
+        before = c;
+    }
+    out
+}
+
 /// A fixed text in the current language.
 pub fn tr(s: &str) -> &str {
-    if current() == Lang::English { s } else { exact(s).unwrap_or(s) }
+    static MAP: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
+    if current() == Lang::English {
+        return s;
+    }
+    let map = MAP.get_or_init(|| TEXTS.iter().map(|t| (t.0, &*raise(t.1).leak())).collect());
+    map.get(s).copied().unwrap_or(s)
 }
 
 /// A finished message in the current language, e.g. "Device 5: 12 objects".
 pub fn trm(s: &str) -> String {
-    if current() == Lang::English { s.to_string() } else { thai_message(s) }
+    raise(&if current() == Lang::English { s.to_string() } else { thai_message(s) })
 }
 
 fn exact(s: &str) -> Option<&'static str> {
@@ -103,30 +153,33 @@ fn captures<'a>(pattern: &str, s: &'a str) -> Option<Vec<&'a str>> {
 #[rustfmt::skip]
 const TEXTS: &[(&str, &str)] = &[
     // main window
-    ("File", "ไฟล์"),
-    ("Exit", "ออกจากโปรแกรม"),
-    ("Tools", "เครื่องมือ"),
-    ("View", "มุมมอง"),
-    ("Theme", "ธีม"),
+    ("General", "ทั่วไป"),
+    ("❓ How to use", "❓ วิธีใช้"),
+    ("Set the IP of this computer", "ตั้งค่า IP ของเครื่องนี้"),
+    ("Read and write registers", "อ่านและเขียนค่า register"),
+    ("Find devices, command points", "ค้นหาอุปกรณ์และสั่งงาน"),
+    ("Watch and write server values", "ดูและเขียนค่าบน server"),
+    ("Network devices, UPS, printers", "อุปกรณ์เครือข่าย, UPS, เครื่องพิมพ์"),
+    ("IP Changer", "ตั้งค่า IP"),
     ("System", "ตามระบบ"),
     ("Light", "สว่าง"),
     ("Dark", "มืด"),
-    ("Cmd+Shift+L  toggle light / dark", "Cmd+Shift+L  สลับสว่าง / มืด"),
-    ("Ctrl+Shift+L  toggle light / dark", "Ctrl+Shift+L  สลับสว่าง / มืด"),
     ("Help", "ช่วยเหลือ"),
     ("How to use", "วิธีใช้งาน"),
-    ("General menus", "เมนูทั่วไป"),
     ("Check for updates…", "ตรวจหาอัปเดต…"),
     ("About", "เกี่ยวกับโปรแกรม"),
     ("Collapse", "ย่อเมนู"),
     ("Expand", "ขยายเมนู"),
-    ("IPv4, mask, gateway, DNS", "ตั้งค่า IP, Gateway, DNS"),
-    ("RTU · TCP · RTU over TCP", "อ่านและเขียนค่า Modbus"),
-    ("Who-Is · objects · commands", "ค้นหาอุปกรณ์ · สั่งงาน"),
-    ("Browse · watch · write", "ดูโครงสร้าง · อ่านเขียนค่า"),
-    ("Get · Walk · Set", "อ่านเขียนค่าอุปกรณ์เครือข่าย"),
     // shared
-    ("OK", "ตกลง"),
+    ("⚙ More settings", "⚙ ตั้งค่าเพิ่มเติม"),
+    ("More ⏷", "เพิ่มเติม ⏷"),
+    ("Not connected yet", "ยังไม่ได้เชื่อมต่อ"),
+    ("IP address of the device", "IP ของอุปกรณ์"),
+    ("Port", "พอร์ต"),
+    ("Wait for an answer", "รอคำตอบ"),
+    ("Retries", "ลองซ้ำ"),
+    ("Repeat every", "อ่านซ้ำทุก"),
+    ("Choose what to read", "เลือกสิ่งที่จะอ่าน"),
     ("Cancel", "ยกเลิก"),
     ("Clear", "ล้าง"),
     ("Copy", "คัดลอก"),
@@ -138,14 +191,10 @@ const TEXTS: &[(&str, &str)] = &[
     ("Value:", "ค่า:"),
     ("Type", "ชนิด"),
     ("Status", "สถานะ"),
-    ("Timeout:", "รอคำตอบ:"),
-    ("Retries:", "ลองซ้ำ:"),
     ("Connect", "เชื่อมต่อ"),
-    ("Disconnect", "ตัดการเชื่อมต่อ"),
     ("Connected", "เชื่อมต่อแล้ว"),
     ("Disconnected", "ตัดการเชื่อมต่อแล้ว"),
     ("Not connected", "ยังไม่ได้เชื่อมต่อ"),
-    ("Auto refresh every", "อ่านซ้ำทุก"),
     // updates
     ("Software update", "อัปเดตโปรแกรม"),
     ("Checking for updates…", "กำลังตรวจหาเวอร์ชันใหม่…"),
@@ -165,18 +214,28 @@ const TEXTS: &[(&str, &str)] = &[
     ("macOS is running a temporary copy of the app. Move ANYSUPPLY Tool to Applications, open it from there, then update.", "macOS กำลังเปิดโปรแกรมจากสำเนาชั่วคราว ให้ย้าย ANYSUPPLY Tool ไปไว้ใน Applications เปิดจากที่นั่น แล้วค่อยอัปเดต"),
     ("Only the packaged app can update itself", "อัปเดตเองได้เฉพาะโปรแกรมที่แพ็กเป็นแอปแล้ว"),
     // IP Changer
+    ("Set the IP address of this computer, or get it automatically", "ตั้ง IP ของเครื่องนี้เอง หรือรับอัตโนมัติ"),
+    ("Choose the network adapter", "เลือกการ์ดเครือข่าย"),
+    ("Automatic (DHCP)", "อัตโนมัติ (DHCP)"),
+    ("Automatic", "อัตโนมัติ"),
+    ("Set it myself", "กำหนดเอง"),
+    ("The router gives this computer its IP address.", "เราเตอร์จะแจก IP ให้เครื่องนี้เอง"),
+    ("The gateway may be left empty.", "เว้น Default gateway ว่างได้"),
+    ("Needed for the internet. May be left empty for devices only.", "ต้องใส่ถ้าใช้อินเทอร์เน็ต ถ้าต่อกับอุปกรณ์อย่างเดียวเว้นว่างได้"),
+    ("Changed, but not applied yet", "แก้ไขแล้ว แต่ยังไม่ได้นำไปใช้"),
+    ("Shows the current settings again and drops what you typed", "แสดงค่าปัจจุบันของเครื่องอีกครั้ง และทิ้งค่าที่พิมพ์ไว้"),
+    ("Disabled", "ปิดอยู่"),
     ("Internet Protocol Version 4 (TCP/IPv4) Properties", "ตั้งค่า Internet Protocol Version 4 (TCP/IPv4)"),
-    ("⚠ Not running as Administrator — changes will fail.", "⚠ ไม่ได้เปิดแบบ Administrator จึงเปลี่ยนค่าไม่ได้"),
-    ("Restart as Admin", "เปิดใหม่แบบ Admin"),
-    ("Network adapter", "การ์ดเครือข่าย"),
+    ("⚠ Changing the IP needs administrator permission, only once.", "⚠ การเปลี่ยน IP ต้องขอสิทธิ์ผู้ดูแลเครื่องแค่ครั้งเดียว"),
+    ("Allow once", "อนุญาตครั้งเดียว"),
+    ("Waiting for administrator permission", "กำลังรอสิทธิ์ผู้ดูแลเครื่อง"),
+    ("Ready — Windows will not ask for permission again", "พร้อมใช้งาน Windows จะไม่ขอสิทธิ์อีก"),
+    ("The network adapter's name cannot be used", "ใช้ชื่อการ์ดเครือข่ายนี้ไม่ได้"),
+    ("Windows did not finish changing the settings in time", "Windows เปลี่ยนค่าไม่เสร็จภายในเวลาที่กำหนด"),
     ("Refresh adapters", "โหลดรายการการ์ดเครือข่ายใหม่"),
     ("Up", "ใช้งานอยู่"),
     ("IP address", "IP address"),
-    ("Obtain an IP address automatically", "รับ IP address อัตโนมัติ (DHCP)"),
-    ("Use the following IP address:", "ใช้ IP address ต่อไปนี้:"),
     ("DNS servers", "DNS server"),
-    ("Obtain DNS server address automatically", "รับ DNS server อัตโนมัติ"),
-    ("Use the following DNS server addresses:", "ใช้ DNS server ต่อไปนี้:"),
     ("Preferred DNS server:", "DNS server หลัก:"),
     ("Alternate DNS server:", "DNS server สำรอง:"),
     ("Preferred DNS server", "DNS server หลัก"),
@@ -187,52 +246,62 @@ const TEXTS: &[(&str, &str)] = &[
     ("No network adapter found", "ไม่พบการ์ดเครือข่าย"),
     ("administrator permission was cancelled", "ยกเลิกการขอสิทธิ์ผู้ดูแลเครื่อง"),
     // Modbus Poll
-    ("Modbus master — Serial RTU, Modbus TCP/IP, RTU over TCP/IP", "Modbus master สำหรับ Serial RTU, Modbus TCP/IP และ RTU over TCP/IP"),
-    ("Connection", "การเชื่อมต่อ"),
-    ("Connect...", "เชื่อมต่อ..."),
-    ("Quick Connect", "เชื่อมต่อทันที"),
-    ("Setup", "ตั้งค่า"),
-    ("Read/Write Definition...", "กำหนดจุดที่อ่าน..."),
-    ("Read/Write Definition", "กำหนดจุดที่อ่าน"),
+    ("Read and write values of Modbus devices", "อ่านและเขียนค่าของอุปกรณ์ Modbus"),
+    ("Connect to the device", "เชื่อมต่ออุปกรณ์"),
+    ("Type of connection", "แบบการเชื่อมต่อ"),
+    ("Serial port", "พอร์ต Serial"),
+    ("No serial port found", "ไม่พบพอร์ต Serial"),
+    ("Port name", "ชื่อพอร์ต"),
+    ("Pause between readings", "เว้นระหว่างการอ่าน"),
+    ("Type of data", "ชนิดข้อมูล"),
+    ("First address", "Address แรก"),
+    ("A short number such as 1, or a full one such as 40001", "ใส่เลขสั้น เช่น 1 หรือเลขเต็ม เช่น 40001"),
+    ("How many", "จำนวน"),
+    ("Read every", "อ่านทุก"),
+    ("01 Coils (0x) — on/off, read and write", "01 Coil (0x) เปิด/ปิด อ่านและเขียนได้"),
+    ("02 Discrete Inputs (1x) — on/off, read only", "02 Discrete Input (1x) เปิด/ปิด อ่านอย่างเดียว"),
+    ("03 Holding Registers (4x) — numbers, read and write", "03 Holding Register (4x) ตัวเลข อ่านและเขียนได้"),
+    ("04 Input Registers (3x) — numbers, read only", "04 Input Register (3x) ตัวเลข อ่านอย่างเดียว"),
+    ("Show as:", "แสดงเป็น:"),
+    ("Signed (-32768 to 32767)", "Signed (-32768 ถึง 32767)"),
+    ("Unsigned (0 to 65535)", "Unsigned (0 ถึง 65535)"),
+    ("Long AB CD (32 bit)", "Long AB CD (32 บิต)"),
+    ("Long CD AB (32 bit)", "Long CD AB (32 บิต)"),
+    ("Float AB CD (decimals)", "Float AB CD (ทศนิยม)"),
+    ("Float CD AB (decimals)", "Float CD AB (ทศนิยม)"),
+    ("Write Single Coil (05)", "เขียน coil ตัวเดียว (05)"),
+    ("Write Single Register (06)", "เขียน register ตัวเดียว (06)"),
+    ("Write Multiple Coils (15)", "เขียน coil หลายตัว (15)"),
+    ("Write Multiple Registers (16)", "เขียน register หลายตัว (16)"),
+    ("Or click a value", "หรือคลิกที่ค่าในตาราง"),
+    ("Click to write", "คลิกเพื่อเขียนค่า"),
+    ("Enter the address of the device and press Connect", "ใส่ที่อยู่ของอุปกรณ์ แล้วกดเชื่อมต่อ"),
+    ("Fill in steps 1 and 2, then press Connect. The values appear here.", "กรอกข้อ 1 และ 2 แล้วกดเชื่อมต่อ ค่าจะขึ้นตรงนี้"),
+    ("Cannot reach the device", "ติดต่ออุปกรณ์ไม่ได้"),
+    ("Check the IP address or serial port, the cable and the power. The program keeps trying.", "ตรวจ IP หรือพอร์ต Serial, สายสัญญาณ และไฟเลี้ยง โปรแกรมจะลองใหม่ให้เรื่อย ๆ"),
+    ("The device does not give these values", "อุปกรณ์ไม่ส่งค่าชุดนี้มา"),
+    ("Check the Slave ID, the type of data and the first address", "ตรวจ Slave ID, ชนิดข้อมูล และ Address แรก"),
+    ("Reading values", "กำลังอ่านค่า"),
     ("Reset Counters", "ล้างตัวนับ"),
-    ("Functions", "ฟังก์ชัน"),
-    ("Communication Traffic...", "ข้อมูลที่รับส่ง..."),
     ("Communication Traffic", "ข้อมูลที่รับส่ง"),
-    ("Display", "การแสดงผล"),
-    ("Modbus addresses (40001)", "แสดงเลขแบบ Modbus (40001)"),
     ("⏹ Disconnect", "⏹ ตัดการเชื่อมต่อ"),
     ("▶ Connect", "▶ เชื่อมต่อ"),
-    ("Connection...", "การเชื่อมต่อ..."),
-    ("Format:", "รูปแบบ:"),
-    ("Traffic", "ข้อมูลรับส่ง"),
     ("Offline", "ออฟไลน์"),
     ("Connecting", "กำลังเชื่อมต่อ"),
     ("Error", "ผิดพลาด"),
     ("Polling", "กำลังอ่านค่า"),
     ("No connection", "ไม่ได้เชื่อมต่อ"),
     ("connecting...", "กำลังเชื่อมต่อ..."),
-    ("Double-click to write", "ดับเบิลคลิกเพื่อเขียนค่า"),
-    ("Connection Setup", "ตั้งค่าการเชื่อมต่อ"),
-    ("Connection:", "แบบการเชื่อมต่อ:"),
-    ("Serial port:", "พอร์ต Serial:"),
     ("(none)", "(ไม่มี)"),
-    ("Select", "เลือก"),
     ("Refresh port list", "โหลดรายการพอร์ตใหม่"),
-    ("Server port:", "พอร์ต:"),
-    ("Response timeout [ms]:", "เวลารอคำตอบ [ms]:"),
-    ("Delay between polls [ms]:", "เว้นระหว่างการอ่าน [ms]:"),
-    ("Quantity:", "จำนวน:"),
-    ("Scan rate [ms]:", "อ่านทุก [ms]:"),
     ("First address is 1", "Address แรกคือ 1"),
     ("On: 1 is the first address, as in Niagara (modbus:1, 40001).\nOff: 0 is the first address.", "ติ๊ก: address แรกคือ 1 แบบเดียวกับ Niagara (modbus:1, 40001)\nไม่ติ๊ก: address แรกคือ 0"),
-    ("Address + quantity exceeds 65535", "Address รวมกับจำนวนเกิน 65535"),
     ("Enter an address from 0 to 65535", "ใส่ address ตั้งแต่ 0 ถึง 65535"),
     ("On", "เปิด (1)"),
     ("Off", "ปิด (0)"),
     ("Values (0/1):", "ค่า (0/1):"),
     ("Values:", "ค่า:"),
     ("separated by space or comma", "คั่นด้วยเว้นวรรคหรือจุลภาค"),
-    ("Send", "ส่ง"),
     ("Sending...", "กำลังส่ง..."),
     ("Enter exactly one 16-bit value", "ใส่ค่า 16 บิตเพียงค่าเดียว"),
     ("Enter 1 to 1968 coil values (0/1)", "ใส่ค่า coil (0/1) ได้ 1 ถึง 1968 ค่า"),
@@ -247,28 +316,29 @@ const TEXTS: &[(&str, &str)] = &[
     ("Illegal Data Value", "อุปกรณ์ไม่รับค่านี้ (Illegal Data Value)"),
     ("connection closed by remote device", "อุปกรณ์ปิดการเชื่อมต่อ"),
     // BACnet
-    ("Discover devices, read and write objects (UDP 47808)", "ค้นหาอุปกรณ์ อ่านและเขียนค่า object (UDP 47808)"),
-    ("Engine:", "ระบบที่ใช้:"),
+    ("Find BACnet/IP devices, read their values and command points", "ค้นหาอุปกรณ์ BACnet/IP อ่านค่า และสั่งงาน point"),
+    ("Find devices", "ค้นหาอุปกรณ์"),
+    ("🔍 Find devices", "🔍 ค้นหาอุปกรณ์"),
+    ("Press Find devices", "กดค้นหาอุปกรณ์"),
+    ("Network", "เครือข่าย"),
+    ("All networks", "ทุกเครือข่าย"),
+    ("Or enter the IP of a device", "หรือใส่ IP ของอุปกรณ์เอง"),
+    ("Engine", "ระบบที่ใช้"),
+    ("Wait for devices", "รออุปกรณ์ตอบ"),
+    ("Only device numbers", "เฉพาะหมายเลข"),
+    ("No devices yet", "ยังไม่มีอุปกรณ์"),
+    ("Press Find devices. This computer must be in the same network as the devices.", "กดค้นหาอุปกรณ์ เครื่องนี้ต้องอยู่เครือข่ายเดียวกับอุปกรณ์"),
+    ("🔍 Name or number", "🔍 ชื่อหรือหมายเลข"),
+    ("Read any property", "อ่าน property อื่น"),
     ("Built-in", "ในตัวโปรแกรม"),
     ("⬇ Install BAC0", "⬇ ติดตั้ง BAC0"),
     ("Downloads BAC0 from PyPI into a private Python environment (needs Python 3.10+)", "ดาวน์โหลด BAC0 จาก PyPI ไว้ใน Python แยกของโปรแกรม (ต้องมี Python 3.10 ขึ้นไป)"),
     ("Installing BAC0 ...", "กำลังติดตั้ง BAC0 ..."),
     ("BAC0 installed", "ติดตั้ง BAC0 แล้ว"),
     ("BAC0 installed — press Who-Is", "ติดตั้ง BAC0 แล้ว กด Who-Is ได้เลย"),
-    ("Press Who-Is to discover BACnet/IP devices (UDP 47808)", "กด Who-Is เพื่อค้นหาอุปกรณ์ BACnet/IP (UDP 47808)"),
-    ("Subnets", "Subnet"),
-    ("255.255.255.255  (all, limited broadcast)", "255.255.255.255  (ทั้งหมด)"),
-    ("Wait:", "รอ:"),
-    ("Range", "ช่วงหมายเลข"),
-    ("🔍 Who-Is", "🔍 ค้นหา (Who-Is)"),
     ("Who-Is sent, waiting for I-Am ...", "ส่ง Who-Is แล้ว กำลังรออุปกรณ์ตอบ ..."),
-    ("Add by IP:", "เพิ่มด้วย IP:"),
-    ("IP or IP:port of a BACnet/IP device", "IP หรือ IP:port ของอุปกรณ์ BACnet/IP"),
     ("Reading device object ...", "กำลังอ่านข้อมูลอุปกรณ์ ..."),
     ("Devices", "อุปกรณ์"),
-    ("Searching", "กำลังค้นหา"),
-    ("No devices", "ยังไม่มีอุปกรณ์"),
-    ("Press Who-Is or add a device by IP", "กดค้นหา หรือเพิ่มอุปกรณ์ด้วย IP"),
     ("Instance", "หมายเลข"),
     ("Name / Address", "ชื่อ / ที่อยู่"),
     ("Reading object list ...", "กำลังอ่านรายการ object ..."),
@@ -277,12 +347,7 @@ const TEXTS: &[(&str, &str)] = &[
     ("Reading property ...", "กำลังอ่าน property ..."),
     ("ReadProperty OK", "อ่าน property สำเร็จ"),
     ("Result:", "ผลลัพธ์:"),
-    ("📋 Read objects", "📋 อ่านรายการ object"),
-    ("Or double-click a device", "หรือดับเบิลคลิกที่อุปกรณ์"),
     ("⟳ Refresh", "⟳ อ่านค่าใหม่"),
-    ("Filter:", "กรอง:"),
-    ("No objects loaded", "ยังไม่มีรายการ object"),
-    ("Double-click a device to read its object list", "ดับเบิลคลิกที่อุปกรณ์เพื่ออ่านรายการ object"),
     ("Units", "หน่วย"),
     ("BACnet engine is not running", "ระบบ BACnet ยังไม่ทำงาน"),
     ("Timeout — no response", "อุปกรณ์ไม่ตอบภายในเวลาที่ตั้ง"),
@@ -292,41 +357,59 @@ const TEXTS: &[(&str, &str)] = &[
     ("BAC0 stopped unexpectedly", "BAC0 หยุดทำงานเอง"),
     ("BAC0 is not running", "BAC0 ยังไม่ทำงาน"),
     // OPC UA
-    ("Browse the address space, watch and write values", "ดูโครงสร้างของ server เฝ้าดูและเขียนค่า"),
-    ("Enter the server endpoint URL and press Connect", "ใส่ Endpoint URL ของ server แล้วกดเชื่อมต่อ"),
+    ("Watch and write the values of an OPC UA server", "ดูและเขียนค่าของ OPC UA server"),
+    ("Connect to the server", "เชื่อมต่อ server"),
+    ("Address of the server", "ที่อยู่ของ server"),
+    ("Server needs a login", "ต้องล็อกอิน"),
+    ("User", "ชื่อผู้ใช้"),
+    ("Password", "รหัสผ่าน"),
+    ("Security", "ความปลอดภัย"),
+    ("Enter the address of the server and press Connect", "ใส่ที่อยู่ของ server แล้วกดเชื่อมต่อ"),
+    ("Enter the address of the server and press Connect. Its folders and values appear here.", "ใส่ที่อยู่ของ server แล้วกดเชื่อมต่อ โฟลเดอร์และค่าจะขึ้นตรงนี้"),
+    ("Values on the server", "ค่าบน server"),
+    ("Double-click a value 🔹 to watch it", "ดับเบิลคลิกค่า 🔹 เพื่อเฝ้าดู"),
+    ("Choose the values to watch", "เลือกค่าที่จะเฝ้าดู"),
+    ("Open a folder on the left and double-click a value", "เปิดโฟลเดอร์ด้านซ้าย แล้วดับเบิลคลิกค่าที่ต้องการ"),
+    ("Add by NodeId", "เพิ่มด้วย NodeId"),
     ("Get Endpoints", "ดูแบบที่ server รองรับ"),
     ("Requesting endpoints ...", "กำลังถาม server ..."),
-    ("Security:", "ความปลอดภัย:"),
-    ("User / password", "ชื่อผู้ใช้ / รหัสผ่าน"),
-    ("🔗 Connect", "🔗 เชื่อมต่อ"),
-    ("Address space", "โครงสร้างของ server"),
     ("Reload tree", "โหลดโครงสร้างใหม่"),
     ("(empty)", "(ว่าง)"),
     ("Attributes", "Attribute"),
     ("➕ Add to watch", "➕ เพิ่มในรายการเฝ้าดู"),
     ("Watch list", "รายการเฝ้าดู"),
     ("e.g. ns=2;s=Channel1.Device1.Tag1 or ns=3;i=1001", "เช่น ns=2;s=Channel1.Device1.Tag1 หรือ ns=3;i=1001"),
-    ("Read every", "อ่านทุก"),
     ("Read now", "อ่านตอนนี้"),
-    ("Watch list is empty", "รายการเฝ้าดูว่าง"),
-    ("Double-click a variable in the tree, or type a NodeId and press Add", "ดับเบิลคลิกตัวแปรในโครงสร้าง หรือพิมพ์ NodeId แล้วกดเพิ่ม"),
     ("Source time", "เวลาของค่า"),
     ("Connected to OPC UA server", "เชื่อมต่อ OPC UA server แล้ว"),
     ("Disconnected from OPC UA server", "ตัดการเชื่อมต่อ OPC UA server แล้ว"),
     ("Connection failed", "เชื่อมต่อไม่สำเร็จ"),
     ("Connection timeout", "เชื่อมต่อไม่สำเร็จ server ไม่ตอบภายในเวลาที่ตั้ง"),
     // SNMP
-    ("SNMP v1 / v2c — Get, Get Next, Walk, Set", "SNMP v1 / v2c: Get, Get Next, Walk, Set"),
-    ("Agent IP:", "IP อุปกรณ์:"),
-    ("Port:", "พอร์ต:"),
-    ("Version:", "เวอร์ชัน:"),
-    ("Presets", "OID ที่ใช้บ่อย"),
-    ("Max:", "สูงสุด:"),
-    ("⟳ Refresh values", "⟳ อ่านค่าใหม่"),
-    ("Remove selected", "ลบแถวที่เลือก"),
+    ("Read and write values of network devices, UPS and printers", "อ่านและเขียนค่าของอุปกรณ์เครือข่าย, UPS และเครื่องพิมพ์"),
+    ("Which device", "เลือกอุปกรณ์"),
+    ("Like a password for reading. Often public.", "เหมือนรหัสผ่านสำหรับอ่าน ส่วนใหญ่คือ public"),
+    ("Version", "เวอร์ชัน"),
+    ("Most values to read", "อ่านไม่เกิน (ค่า)"),
+    ("Common values", "ค่าที่ใช้บ่อย"),
+    ("Other (enter the OID)", "อื่น ๆ (ใส่ OID เอง)"),
+    ("About the device", "ข้อมูลอุปกรณ์"),
+    ("Description", "รายละเอียดอุปกรณ์"),
+    ("Time since start", "เวลาที่เปิดเครื่องมา"),
+    ("Location", "สถานที่ติดตั้ง"),
+    ("Network ports", "พอร์ตเครือข่าย"),
+    ("Network ports (64-bit counters)", "พอร์ตเครือข่าย (ตัวนับ 64 บิต)"),
+    ("Computer: CPU, memory, disks", "คอมพิวเตอร์: CPU, หน่วยความจำ, ดิสก์"),
+    ("UPS: battery, power", "UPS: แบตเตอรี่, ไฟฟ้า"),
+    ("Values of the manufacturer", "ค่าเฉพาะของผู้ผลิต"),
+    ("▶ Read", "▶ อ่านค่า"),
+    ("Get: only this OID", "Get: เฉพาะ OID นี้"),
+    ("Get Next: the OID after this", "Get Next: OID ถัดไป"),
+    ("Walk: everything below this OID", "Walk: ทุกค่าใต้ OID นี้"),
+    ("Enter the IP address of the device, choose what to read and press Read", "ใส่ IP ของอุปกรณ์ เลือกสิ่งที่จะอ่าน แล้วกดอ่านค่า"),
+    ("Fill in steps 1 and 2, then press Read. The values appear here.", "กรอกข้อ 1 และ 2 แล้วกดอ่านค่า ค่าจะขึ้นตรงนี้"),
+    ("The device has no values at this OID", "อุปกรณ์ไม่มีค่าที่ OID นี้"),
     ("No values yet", "ยังไม่มีค่า"),
-    ("Enter the agent IP and an OID, then press Get or Walk", "ใส่ IP อุปกรณ์และ OID แล้วกด Get หรือ Walk"),
-    ("Enter the agent IP and an OID, then press Get / Get Next / Walk", "ใส่ IP อุปกรณ์และ OID แล้วกด Get, Get Next หรือ Walk"),
     ("Sending request ...", "กำลังส่งคำขอ ..."),
     ("Timeout — no response (check IP, community string and version)", "อุปกรณ์ไม่ตอบ ตรวจ IP, community และเวอร์ชัน"),
     ("OID is empty", "ยังไม่ได้ใส่ OID"),
@@ -393,13 +476,14 @@ const MESSAGES: &[(&str, &str)] = &[
     ("{} \"{}\" is not a valid IPv4 address", "{} \"{}\" ไม่ใช่ IPv4 ที่ถูกต้อง"),
     ("Subnet mask {} is not valid", "Subnet mask {} ไม่ถูกต้อง"),
     ("Default gateway {} is not in the same subnet as {}/{}", "Default gateway {} อยู่คนละ subnet กับ {}/{}"),
-    ("Failed (run as Administrator): {}", "ไม่สำเร็จ (ต้องเปิดแบบ Administrator): {}"),
+    ("Cannot set up administrator permission (code {})", "ตั้งค่าสิทธิ์ผู้ดูแลเครื่องไม่ได้ (code {})"),
     ("Failed: {}", "ไม่สำเร็จ: {}"),
     ("Also set: {} — kept, unless you clear both fields", "ตั้งไว้ด้วย: {} จะเก็บไว้ เว้นแต่ลบทั้งสองช่อง"),
     // Modbus Poll
+    ("Connected: {} — response {} ms, {} readings, {} failed", "เชื่อมต่อแล้ว: {} ตอบใน {} ms อ่านแล้ว {} ครั้ง ไม่สำเร็จ {} ครั้ง"),
+    ("{} — {} of {} readings failed", "{} ไม่สำเร็จ {} จาก {} ครั้ง"),
+    ("Reads {} to {}", "อ่าน {} ถึง {}"),
     ("No connection: {}", "ไม่ได้เชื่อมต่อ: {}"),
-    ("Connected: {} — response {} ms", "เชื่อมต่อแล้ว: {} ตอบใน {} ms"),
-    ("Reads {} (sent as address {})", "อ่าน {} (ส่งเป็น address {})"),
     ("\"{}\" is not a Modbus address such as 40001", "\"{}\" ไม่ใช่ address ของ Modbus เช่น 40001"),
     ("{} is not {}", "{} ไม่ใช่ {}"),
     ("\"{}\" is not a number", "\"{}\" ไม่ใช่ตัวเลข"),
@@ -418,6 +502,7 @@ const MESSAGES: &[(&str, &str)] = &[
     ("Cannot connect to {}: {}", "เชื่อมต่อ {} ไม่ได้: {}"),
     ("Cannot open {}: {}", "เปิด {} ไม่ได้: {}"),
     // BACnet
+    ("📋 Read the objects of device {}", "📋 อ่านรายการ object ของอุปกรณ์ {}"),
     ("UDP 47808 is in use by another program — using port {}; broadcast I-Am replies may be missed", "มีโปรแกรมอื่นใช้ UDP 47808 อยู่ จึงใช้พอร์ต {} แทน อาจไม่ได้รับคำตอบ I-Am แบบ broadcast"),
     ("UDP {} is in use by another program — close it to use BAC0", "มีโปรแกรมอื่นใช้ UDP {} อยู่ ปิดโปรแกรมนั้นก่อนใช้ BAC0"),
     ("Cannot install BAC0: {}", "ติดตั้ง BAC0 ไม่ได้: {}"),
@@ -468,8 +553,7 @@ const MESSAGES: &[(&str, &str)] = &[
 #[cfg(test)]
 const SAME: &[&str] = &[
     "ANYSUPPLY", "ANYSUPPLY Tool", "IP address:", "Subnet mask:", "Default gateway:", "Slave ID:", "Function:", "Address:", "Address",
-    "Baud rate:", "Data bits:", "Parity:", "Stop bits:", "Broadcast:", "ReadProperty:", "Property ID", "Endpoint URL:", "NodeId:",
-    "Community:", "OID:", "Get", "Get Next", "🚶 Walk",
+    "Baud rate", "Data bits", "Parity", "Stop bits", "Property ID", "NodeId:", "OID:",
 ];
 
 #[cfg(test)]
@@ -525,7 +609,7 @@ pub mod tests {
     fn everything_is_translated() {
         let mut missing = Vec::new();
         for s in sources() {
-            for call in ["tr(", "primary_button(ui, ", "Success, ", "Info, ", "RichText::new(", "ui.label(", "ui.button(", "ui.strong(", "ui.weak(", "on_hover_text("] {
+            for call in ["tr(", "primary_button(ui, ", "Success, ", "Info, ", "RichText::new(", "ui.label(", "ui.button(", "ui.strong(", "ui.weak(", "on_hover_text(", "loading_state(ui, "] {
                 for (i, _) in s.match_indices(call) {
                     if s[..i].ends_with(|c: char| c == '_' || c.is_alphanumeric()) {
                         continue; // write_str(
@@ -552,7 +636,7 @@ pub mod tests {
             }
         }
         // Texts that the program puts together from parts or gets from the system.
-        let built = ["Up", "Failed (run as Administrator): {}", "Failed: {}", "Agent error: {}", "Connect", "Version {}",
+        let built = ["Up", "Failed: {}", "Agent error: {}", "Connect", "Version {}",
             "Connecting to {} (first secure connect creates a client certificate — this can take a while) ..."];
         let stale: Vec<_> = TEXTS.iter().chain(MESSAGES).map(|t| t.0).filter(|t| !used.contains(*t) && !built.contains(t)).collect();
         assert!(stale.is_empty(), "{stale:#?}");
@@ -572,5 +656,10 @@ pub mod tests {
         assert_eq!(thai_message("something else"), "something else");
         assert_eq!(captures("a{}b{}c", "a1b2c"), Some(vec!["1", "2"]));
         assert_eq!(captures("ab{}b", "ab"), None);
+    }
+
+    #[test]
+    fn marks_above_vowels_are_raised() {
+        assert_eq!(raised("ตั้งค่า ที่ น้ำ สิทธิ์"), "ตั\u{F70B}งค่า ที\u{F70A} น\u{F70B}ำ สิทธิ\u{F70E}");
     }
 }

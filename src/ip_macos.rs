@@ -21,12 +21,13 @@ fn run(cmd: &str, args: &[&str]) -> Result<String, String> {
 const NETWORKSETUP: &str = "/usr/sbin/networksetup";
 
 /// macOS asks for the administrator password on every Apply, so the app never needs a restart.
-pub fn is_admin() -> bool {
-    true
+/// macOS asks for the password itself when the settings are applied.
+pub fn needs_setup() -> bool {
+    false
 }
 
-pub fn relaunch_as_admin() -> bool {
-    false
+pub fn setup() -> Result<(), String> {
+    Ok(())
 }
 
 /// Parses `networksetup -listnetworkserviceorder` into (service, device, enabled).
@@ -56,7 +57,7 @@ pub fn list_adapters() -> Result<Vec<Adapter>, String> {
             (true, true) => "Up",
             (true, false) => "Disconnected",
         };
-        Adapter { name, desc: device, status: status.into(), index: i as u32 }
+        Adapter { name, desc: device, status: status.into(), index: i as u32, physical: true }
     });
     Ok(list.collect())
 }

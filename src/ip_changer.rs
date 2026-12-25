@@ -1,10 +1,12 @@
 // IP Changer - change IPv4 address / subnet mask / gateway / DNS on Windows and macOS
 // (same options as "Internet Protocol Version 4 (TCP/IPv4) Properties").
 
-use crate::i18n::{tr, trm};
+use crate::i18n::{raise, tr, trm};
 use crate::ui_util::{self, ToastKind};
 use eframe::egui::{self, RichText, TextEdit};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
 use serde::Deserialize;
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -22,11 +24,14 @@ struct Adapter {
     #[cfg_attr(not(windows), allow(dead_code))]
     #[serde(rename = "Index")]
     index: u32,
+    /// A real network card, not one made by a VPN or virtual machine.
+    #[serde(rename = "Physical", default)]
+    physical: bool,
 }
 
 impl Adapter {
     fn label(&self) -> String {
-        format!("{}  —  {}  ({})", self.name, self.desc, tr(&self.status))
+        format!("{}  —  {}", self.name, self.desc)
     }
 }
 
@@ -72,7 +77,9 @@ mod sys;
 mod sys;
 
 pub(crate) use sys::local_ipv4;
-use sys::{apply_plan, is_admin, list_adapters, read_config, relaunch_as_admin};
+#[cfg(windows)]
+pub(crate) use sys::run_helper;
+use sys::{apply_plan, list_adapters, needs_setup, read_config, setup};
 
 // ---------------------------------------------------------------- IP helpers
 
@@ -112,6 +119,8 @@ fn parse_opt_ip(label: &str, s: &str) -> Result<Option<Ipv4Addr>, String> {
 /// Result of a background job (the system tools can take a few seconds).
 enum Job {
     Loaded { adapters: Option<Vec<Adapter>>, selected: usize, name: String, cfg: Result<IpConfig, String>, applied: bool },
+    /// The one-time administrator permission.
+    Setup(Result<(), String>),
     Failed(String),
 }
 
@@ -126,12 +135,14 @@ pub struct IpChanger {
     dns_auto: bool,
     dns1: String,
     dns2: String,
-    /// DNS part of the form as it was loaded.
+    /// The form as it was loaded.
+    ip_loaded: Option<(bool, String, String, String)>,
     dns_loaded: Option<(bool, String, String)>,
     dns_other: Vec<IpAddr>,
     status: String,
     status_ok: bool,
-    admin: bool,
+    /// Administrator permission has not been given yet (found out in the background).
+    needs_setup: Arc<AtomicBool>,
     job: Option<(Receiver<Job>, String)>,
 }
 
@@ -148,15 +159,25 @@ impl IpChanger {
             dns_auto: true,
             dns1: String::new(),
             dns2: String::new(),
+            ip_loaded: None,
             dns_loaded: None,
             dns_other: vec![],
             status: String::new(),
             status_ok: true,
-            admin: is_admin(),
+            needs_setup: Arc::default(),
             job: None,
         };
+        app.check_setup();
         app.refresh_adapters();
         app
+    }
+
+    fn check_setup(&self) {
+        let (flag, ctx) = (self.needs_setup.clone(), self.ctx.clone());
+        std::thread::spawn(move || {
+            flag.store(needs_setup(), Ordering::Relaxed);
+            ctx.request_repaint();
+        });
     }
 
     fn set_status(&mut self, ok: bool, msg: impl Into<String>) {
@@ -189,6 +210,7 @@ impl IpChanger {
             };
             let selected = prev
                 .and_then(|n| list.iter().position(|a| a.name == n))
+                .or_else(|| list.iter().position(|a| a.status == "Up" && a.physical))
                 .or_else(|| list.iter().position(|a| a.status == "Up"))
                 .unwrap_or(0);
             let a = list[selected].clone();
@@ -215,12 +237,21 @@ impl IpChanger {
         let Ok(job) = rx.try_recv() else { return };
         self.job = None;
         match job {
-            Job::Failed(e) => self.set_status(false, e),
+            Job::Failed(e) => {
+                self.set_status(false, e);
+                self.check_setup();
+            }
+            Job::Setup(Ok(())) => {
+                self.needs_setup.store(false, Ordering::Relaxed);
+                self.set_status(true, "Ready — Windows will not ask for permission again");
+            }
+            Job::Setup(Err(e)) => self.set_status(false, format!("Failed: {e}")),
             Job::Loaded { adapters, selected, name, cfg, applied } => {
                 if let Some(a) = adapters {
                     self.adapters = a;
                 }
                 self.selected = selected;
+                self.ip_loaded = None;
                 self.dns_loaded = None;
                 self.dns_other.clear();
                 match cfg {
@@ -233,9 +264,11 @@ impl IpChanger {
                         self.dns_auto = !c.dns_static && self.ip_auto;
                         self.dns1 = c.dns.first().cloned().unwrap_or_default();
                         self.dns2 = c.dns.get(1).cloned().unwrap_or_default();
+                        self.ip_loaded = Some(self.ip_form());
                         self.dns_loaded = Some(self.dns_form());
                         self.dns_other = c.dns_other;
                         if applied {
+                            self.needs_setup.store(false, Ordering::Relaxed);
                             // DHCP may not have handed out an address yet: keep showing the old one.
                             if self.ip_auto && self.ip.is_empty() {
                                 (self.ip, self.mask, self.gateway) = keep;
@@ -257,6 +290,16 @@ impl IpChanger {
                 }
             }
         }
+    }
+
+    fn ip_form(&self) -> (bool, String, String, String) {
+        let text = |s: &String| if self.ip_auto { String::new() } else { s.trim().to_string() };
+        (self.ip_auto, text(&self.ip), text(&self.mask), text(&self.gateway))
+    }
+
+    /// Something was edited that has not been applied.
+    fn edited(&self) -> bool {
+        self.ip_loaded.as_ref().is_some_and(|f| *f != self.ip_form()) || self.dns_loaded.as_ref().is_some_and(|f| *f != self.dns_form())
     }
 
     fn dns_form(&self) -> (bool, String, String) {
@@ -299,18 +342,102 @@ impl IpChanger {
             Ok(p) => p,
             Err(e) => return self.set_status(false, e),
         };
-        let (admin, selected) = (self.admin, self.selected);
+        let selected = self.selected;
         self.run(&format!("Applying settings to \"{}\"", a.name), move || {
             if let Err(e) = apply_plan(&a.name, &plan) {
-                let hint = if admin { "" } else { " (run as Administrator)" };
-                return Job::Failed(format!("Failed{hint}: {e}"));
+                return Job::Failed(format!("Failed: {e}"));
             }
             Job::Loaded { cfg: read_config(&a), adapters: None, selected, name: a.name, applied: true }
         });
     }
 
-    fn ip_field(ui: &mut egui::Ui, value: &mut String) -> egui::Response {
-        ui.add(TextEdit::singleline(value).desired_width(190.0).hint_text("0.0.0.0").margin(egui::vec2(6.0, 4.0)))
+    fn ip_field(ui: &mut egui::Ui, value: &mut String, example: &str) -> egui::Response {
+        ui.add(TextEdit::singleline(value).desired_width(170.0).hint_text(ui_util::hint(example)).margin(egui::vec2(6.0, 4.0)))
+    }
+
+    fn adapter_ui(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            let mut sel = self.selected;
+            let current = self.adapters.get(sel).map(|a| raise(&a.label())).unwrap_or_else(|| "—".into());
+            let width = (ui.available_width() - 190.0).clamp(200.0, 520.0);
+            egui::ComboBox::from_id_salt("adapter").width(width).truncate().selected_text(current).show_ui(ui, |ui| {
+                for (i, a) in self.adapters.iter().enumerate() {
+                    ui.selectable_value(&mut sel, i, raise(&format!("{}  ({})", a.label(), tr(&a.status))));
+                }
+            });
+            let refresh = ui.button("⟳").on_hover_text(tr("Refresh adapters")).clicked();
+            if let Some(a) = self.adapters.get(self.selected) {
+                let up = a.status == "Up";
+                ui_util::status_pill(ui, if up { ui_util::OK } else { ui_util::ERR }, &a.status, up);
+            }
+            if refresh {
+                self.refresh_adapters();
+            } else if sel != self.selected {
+                self.selected = sel;
+                self.load_config();
+            }
+        });
+    }
+
+    fn address_ui(&mut self, ui: &mut egui::Ui) {
+        ui_util::step(ui, 2, tr("IP address"), None, |ui| {
+            ui_util::segmented(ui, &mut self.ip_auto, &[(true, tr("Automatic (DHCP)")), (false, tr("Set it myself"))]);
+            ui.add_enabled_ui(!self.ip_auto, |ui| {
+                egui::Grid::new("ip_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    ui.label(tr("IP address:"));
+                    let r = Self::ip_field(ui, &mut self.ip, "192.168.1.50");
+                    if r.lost_focus() && self.mask.trim().is_empty() {
+                        if let Ok(ip) = self.ip.trim().parse::<Ipv4Addr>() {
+                            self.mask = default_mask(ip);
+                        }
+                    }
+                    ui.end_row();
+                    ui.label(tr("Subnet mask:"));
+                    Self::ip_field(ui, &mut self.mask, "255.255.255.0");
+                    ui.end_row();
+                    ui.label(tr("Default gateway:"));
+                    Self::ip_field(ui, &mut self.gateway, "192.168.1.1");
+                    ui.end_row();
+                });
+            });
+            let note = if self.ip_auto { tr("The router gives this computer its IP address.") } else { tr("The gateway may be left empty.") };
+            ui.label(RichText::new(note).small().weak());
+        });
+    }
+
+    /// `bottom`: where the card beside it ends, so that both end there.
+    fn dns_ui(&mut self, ui: &mut egui::Ui, bottom: f32) {
+        // Like Windows: a static IP requires static DNS.
+        if !self.ip_auto {
+            self.dns_auto = false;
+        }
+        ui_util::step(ui, 3, tr("DNS servers"), None, |ui| {
+            ui.add_enabled_ui(self.ip_auto, |ui| {
+                ui_util::segmented(ui, &mut self.dns_auto, &[(true, tr("Automatic")), (false, tr("Set it myself"))]);
+            });
+            ui.add_enabled_ui(!self.dns_auto, |ui| {
+                egui::Grid::new("dns_grid").num_columns(2).spacing([16.0, 8.0]).show(ui, |ui| {
+                    ui.label(tr("Preferred DNS server:"));
+                    Self::ip_field(ui, &mut self.dns1, "8.8.8.8");
+                    ui.end_row();
+                    ui.label(tr("Alternate DNS server:"));
+                    Self::ip_field(ui, &mut self.dns2, "1.1.1.1");
+                    ui.end_row();
+                });
+            });
+            if !self.dns_other.is_empty() {
+                let list = self.dns_other.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ");
+                ui.label(RichText::new(trm(&format!("Also set: {list} — kept, unless you clear both fields"))).small().weak());
+            }
+            if !self.ip_auto {
+                ui.label(RichText::new(tr("Needed for the internet. May be left empty for devices only.")).small().weak());
+            }
+            // The card adds a margin of 12 below.
+            let missing = bottom - 12.0 - ui.min_rect().bottom() - ui.spacing().item_spacing.y;
+            if missing > 0.0 {
+                ui.add_space(missing);
+            }
+        });
     }
 
     pub fn show(&mut self, ctx: &egui::Context) {
@@ -320,125 +447,65 @@ impl IpChanger {
         let msg = if busy { busy_msg.clone() } else { self.status.clone() };
         ui_util::status_bar(ctx, "ip_status", &msg, !self.status_ok && !busy, busy);
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        // Always in view, however small the window is.
+        egui::TopBottomPanel::bottom("ip_actions")
+            .frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(12.0))
+            .show(ctx, |ui| {
+                ui.add_enabled_ui(!busy, |ui| {
+                    ui.horizontal(|ui| {
+                        let plan = self.edited().then(|| self.build_plan());
+                        let valid = !matches!(plan, Some(Err(_)));
+                        if ui.add_enabled_ui(valid, |ui| ui_util::primary_button(ui, "  ✔  Apply  ")).inner.clicked() {
+                            self.apply();
+                        }
+                        if ui.button(tr("⟳  Reload")).on_hover_text(tr("Shows the current settings again and drops what you typed")).clicked() {
+                            self.load_config();
+                        }
+                        ui.add_space(6.0);
+                        match plan {
+                            Some(Ok(_)) => {
+                                ui.colored_label(ui_util::WARN, tr("Changed, but not applied yet"));
+                            }
+                            Some(Err(e)) => {
+                                ui.colored_label(ui_util::ERR, trm(&e));
+                            }
+                            None => {}
+                        }
+                    });
+                });
+            });
+
+        egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(12.0)).show(ctx, |ui| {
             let area = ui.max_rect();
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                ui.set_max_width(600.0);
-                ui_util::page_header(ui, "🌐", "IP Changer", "Internet Protocol Version 4 (TCP/IPv4) Properties");
-                ui.add_space(8.0);
+                ui.set_max_width(ui.available_width().min(860.0));
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui_util::page_header(ui, "🌐", "IP Changer", "Set the IP address of this computer, or get it automatically", "ip");
 
-                if !self.admin {
-                    egui::Frame::none()
-                        .fill(ui_util::WARN.gamma_multiply(0.14))
-                        .rounding(10.0)
-                        .inner_margin(10.0)
-                        .show(ui, |ui| {
-                            ui.horizontal(|ui| {
-                                ui.label(RichText::new(tr("⚠ Not running as Administrator — changes will fail.")).color(ui_util::WARN));
-                                if ui.button(tr("Restart as Admin")).clicked() && relaunch_as_admin() {
-                                    std::process::exit(0);
-                                }
-                            });
+                if self.needs_setup.load(Ordering::Relaxed) {
+                    egui::Frame::none().fill(ui_util::WARN.gamma_multiply(0.14)).rounding(10.0).inner_margin(10.0).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.horizontal(|ui| {
+                            ui.label(tr("⚠ Changing the IP needs administrator permission, only once."));
+                            if ui.add_enabled(!busy, egui::Button::new(tr("Allow once"))).clicked() {
+                                self.run("Waiting for administrator permission", || Job::Setup(setup()));
+                            }
                         });
-                    ui.add_space(6.0);
+                    });
                 }
 
                 ui.add_enabled_ui(!busy, |ui| {
-                    ui_util::card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(tr("Network adapter")).strong());
-                        ui.horizontal(|ui| {
-                            let mut sel = self.selected;
-                            let current = self.adapters.get(sel).map(|a| a.label()).unwrap_or_else(|| "—".into());
-                            egui::ComboBox::from_id_salt("adapter").width(470.0).selected_text(current).show_ui(ui, |ui| {
-                                for (i, a) in self.adapters.iter().enumerate() {
-                                    ui.selectable_value(&mut sel, i, a.label());
-                                }
-                            });
-                            if ui.button("⟳").on_hover_text(tr("Refresh adapters")).clicked() {
-                                self.refresh_adapters();
-                            } else if sel != self.selected {
-                                self.selected = sel;
-                                self.load_config();
-                            }
+                    ui_util::step(ui, 1, tr("Choose the network adapter"), None, |ui| self.adapter_ui(ui));
+                    if ui.available_width() > 640.0 {
+                        ui.columns(2, |c| {
+                            self.address_ui(&mut c[0]);
+                            let bottom = c[0].min_rect().bottom();
+                            self.dns_ui(&mut c[1], bottom);
                         });
-                        if let Some(a) = self.adapters.get(self.selected) {
-                            let (color, up) = if a.status == "Up" { (ui_util::OK, true) } else { (ui_util::ERR, false) };
-                            ui.horizontal(|ui| {
-                                ui_util::status_pill(ui, color, &a.status, up);
-                                ui.label(RichText::new(&a.desc).weak());
-                            });
-                        }
-                    });
-                    ui.add_space(8.0);
-
-                    ui_util::card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(tr("IP address")).strong());
-                        ui.radio_value(&mut self.ip_auto, true, tr("Obtain an IP address automatically"));
-                        ui.radio_value(&mut self.ip_auto, false, tr("Use the following IP address:"));
-                        let open = ui.ctx().animate_bool_with_time(ui.id().with("ip_open"), !self.ip_auto, 0.2);
-                        ui.add_enabled_ui(!self.ip_auto, |ui| {
-                            ui.multiply_opacity(0.45 + 0.55 * open);
-                            egui::Grid::new("ip_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                                ui.label(tr("IP address:"));
-                                let r = Self::ip_field(ui, &mut self.ip);
-                                if r.lost_focus() && self.mask.trim().is_empty() {
-                                    if let Ok(ip) = self.ip.trim().parse::<Ipv4Addr>() {
-                                        self.mask = default_mask(ip);
-                                    }
-                                }
-                                ui.end_row();
-                                ui.label(tr("Subnet mask:"));
-                                Self::ip_field(ui, &mut self.mask);
-                                ui.end_row();
-                                ui.label(tr("Default gateway:"));
-                                Self::ip_field(ui, &mut self.gateway);
-                                ui.end_row();
-                            });
-                        });
-                    });
-
-                    // Like Windows: a static IP requires static DNS.
-                    if !self.ip_auto {
-                        self.dns_auto = false;
+                    } else {
+                        self.address_ui(ui);
+                        self.dns_ui(ui, 0.0);
                     }
-                    ui.add_space(8.0);
-
-                    ui_util::card(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(tr("DNS servers")).strong());
-                        ui.add_enabled_ui(self.ip_auto, |ui| {
-                            ui.radio_value(&mut self.dns_auto, true, tr("Obtain DNS server address automatically"));
-                        });
-                        ui.radio_value(&mut self.dns_auto, false, tr("Use the following DNS server addresses:"));
-                        let open = ui.ctx().animate_bool_with_time(ui.id().with("dns_open"), !self.dns_auto, 0.2);
-                        ui.add_enabled_ui(!self.dns_auto, |ui| {
-                            ui.multiply_opacity(0.45 + 0.55 * open);
-                            egui::Grid::new("dns_grid").num_columns(2).spacing([24.0, 8.0]).show(ui, |ui| {
-                                ui.label(tr("Preferred DNS server:"));
-                                Self::ip_field(ui, &mut self.dns1);
-                                ui.end_row();
-                                ui.label(tr("Alternate DNS server:"));
-                                Self::ip_field(ui, &mut self.dns2);
-                                ui.end_row();
-                            });
-                            if !self.dns_other.is_empty() {
-                                let list = self.dns_other.iter().map(|d| d.to_string()).collect::<Vec<_>>().join(", ");
-                                ui.label(RichText::new(trm(&format!("Also set: {list} — kept, unless you clear both fields"))).small().weak());
-                            }
-                        });
-                    });
-
-                    ui.add_space(12.0);
-                    ui.horizontal(|ui| {
-                        if ui_util::primary_button(ui, "  ✔  Apply  ").clicked() {
-                            self.apply();
-                        }
-                        if ui.add(egui::Button::new(tr("⟳  Reload")).min_size(egui::vec2(0.0, 28.0))).clicked() {
-                            self.load_config();
-                        }
-                    });
                 });
             });
 

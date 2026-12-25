@@ -5,8 +5,8 @@ pub mod proto;
 #[cfg(test)]
 mod tests;
 
-use crate::i18n::{tr, trm};
-use crate::ui_util;
+use crate::i18n::{raise, tr, trm};
+use crate::ui_util::{self, field, fields, number, switch};
 use crate::write_box::WriteBox;
 use eframe::egui;
 use proto::*;
@@ -365,6 +365,9 @@ pub struct BacnetTool {
     engine: Engine,
     bac0_installed: bool,
     local_port: Option<u16>,
+    advanced: bool,
+    /// Shows the row that reads any property.
+    show_read: bool,
     bcast: String,
     wait_ms: u64,
     use_range: bool,
@@ -428,6 +431,8 @@ impl BacnetTool {
             engine,
             bac0_installed: bac0::is_installed(),
             local_port: None,
+            advanced: false,
+            show_read: false,
             bcast: "255.255.255.255".into(),
             wait_ms: 3000,
             use_range: false,
@@ -458,7 +463,7 @@ impl BacnetTool {
             m_result: String::new(),
             write: None,
             write_priority: 8,
-            status: "Press Who-Is to discover BACnet/IP devices (UDP 47808)".into(),
+            status: "Press Find devices".into(),
             is_err: false,
         }
     }
@@ -599,13 +604,10 @@ impl BacnetTool {
         }
     }
 
-    fn engine_row(&mut self, ui: &mut egui::Ui) {
-        ui.label(tr("Engine:"));
+    fn engine_ui(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.busy && !self.refreshing, |ui| {
             let before = self.engine;
-            for e in [Engine::Native, Engine::Bac0] {
-                ui.selectable_value(&mut self.engine, e, tr(e.name()));
-            }
+            ui_util::segmented(ui, &mut self.engine, &[Engine::Native, Engine::Bac0].map(|e| (e, tr(e.name()))));
             if self.engine != before {
                 self.engine.save();
                 let _ = self.cmd.send(Cmd::Engine(self.engine));
@@ -649,63 +651,30 @@ impl BacnetTool {
 
         ui_util::status_bar(ctx, "bacnet_status", &self.status, self.is_err, self.busy || self.refreshing);
 
-        egui::TopBottomPanel::top("bacnet_top").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui_util::page_header(ui, "🏢", "BACnet/IP Explorer", "Discover devices, read and write objects (UDP 47808)");
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| self.engine_row(ui));
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Broadcast:"));
-                ui_util::text(ui, &mut self.bcast, 120.0);
-                egui::ComboBox::from_id_salt("bac_subnets").selected_text(tr("Subnets")).width(80.0).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.bcast, "255.255.255.255".to_string(), tr("255.255.255.255  (all, limited broadcast)"));
-                    for (b, label) in &self.subnets {
-                        ui.selectable_value(&mut self.bcast, b.to_string(), format!("{b}  ({label})"));
-                    }
-                });
-                ui.label(tr("Wait:"));
-                ui.add(egui::DragValue::new(&mut self.wait_ms).range(500..=30000).suffix(" ms"));
-                ui.checkbox(&mut self.use_range, tr("Range"));
-                ui.add_enabled_ui(self.use_range, |ui| {
-                    ui.add(egui::DragValue::new(&mut self.range.0).range(0..=WILDCARD_INSTANCE));
-                    ui.label("–");
-                    ui.add(egui::DragValue::new(&mut self.range.1).range(0..=WILDCARD_INSTANCE));
-                });
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    if ui_util::primary_button(ui, "🔍 Who-Is").clicked() {
-                        let c = Cmd::Discover {
-                            dest: self.bcast.clone(),
-                            range: self.use_range.then_some(self.range),
-                            wait: Duration::from_millis(self.wait_ms),
-                            local_bcasts: self.subnets.iter().map(|s| s.0).collect(),
-                        };
-                        self.send(c, "Who-Is sent, waiting for I-Am ...");
-                    }
-                });
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Add by IP:"));
-                ui_util::text(ui, &mut self.add_ip, 120.0).on_hover_text(tr("IP or IP:port of a BACnet/IP device"));
-                ui.add_enabled_ui(!self.busy && !self.add_ip.trim().is_empty(), |ui| {
-                    if ui.button(tr("Add")).clicked() {
-                        self.send(Cmd::AddByIp(self.add_ip.clone()), "Reading device object ...");
-                    }
-                });
-                ui.label(tr("Timeout:"));
-                ui.add(egui::DragValue::new(&mut self.timeout_ms).range(200..=30000).suffix(" ms"));
-                ui.label(tr("Retries:"));
-                ui.add(egui::DragValue::new(&mut self.retries).range(0..=5));
-                if let Some(p) = self.local_port {
-                    ui.label(trm(&format!("Local UDP port: {p}")));
-                }
-                if self.busy {
-                    ui_util::spinner(ui, 20.0);
-                }
-            });
-            ui.add_space(2.0);
+        ui_util::top_panel(ctx, "bacnet_top", |ui| {
+            ui_util::page_header(ui, "🏢", "BACnet/IP Explorer", "Find BACnet/IP devices, read their values and command points", "bacnet");
+            let mut more = self.advanced;
+            ui_util::step(ui, 1, tr("Find devices"), Some(&mut more), |ui| self.find_ui(ui));
+            self.advanced = more;
         });
 
+        let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(12.0, 4.0));
+        if self.devices.is_empty() {
+            egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+                if self.busy {
+                    ui_util::loading_state(ui, &self.status, self.progress);
+                } else {
+                    ui_util::empty_state(ui, "🏢", "No devices yet", "Press Find devices. This computer must be in the same network as the devices.");
+                }
+            });
+            return;
+        }
+        if self.selected_dev.is_none() {
+            self.selected_dev = Some(0);
+        }
+
         egui::SidePanel::left("bacnet_devices").resizable(true).default_width(270.0).show(ctx, |ui| {
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.strong(tr("Devices"));
                 if ui.small_button(tr("Clear")).clicked() {
@@ -713,14 +682,6 @@ impl BacnetTool {
                     self.selected_dev = None;
                 }
             });
-            if self.devices.is_empty() {
-                if self.busy {
-                    ui_util::loading_state(ui, "Searching", None);
-                } else {
-                    ui_util::empty_state(ui, "🏢", "No devices", "Press Who-Is or add a device by IP");
-                }
-                return;
-            }
             let devs = &self.devices;
             let dbl = ui_util::table(
                 ui,
@@ -734,40 +695,38 @@ impl BacnetTool {
                     _ => format!("{} ({})", devs[r].1, devs[r].0.address_text()),
                 },
             );
-            if let Some(i) = dbl {
-                self.selected_dev = Some(i);
+            if let (Some(i), false) = (dbl, self.busy) {
                 let d = self.devices[i].0.clone();
                 self.send(Cmd::ReadObjects(d), "Reading object list ...");
             }
         });
 
-        egui::TopBottomPanel::bottom("bacnet_manual").show(ctx, |ui| {
+        egui::TopBottomPanel::bottom("bacnet_manual").show_animated(ctx, self.show_read, |ui| {
             ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.strong(tr("ReadProperty:"));
-                egui::ComboBox::from_id_salt("bac_m_type").selected_text(object_type_name(self.m_type)).width(150.0).show_ui(
-                    ui,
-                    |ui| {
+            let dev = self.device().filter(|_| !self.busy);
+            fields(ui, |ui| {
+                field(ui, true, "Object", 240.0, |ui| {
+                    egui::ComboBox::from_id_salt("bac_m_type").selected_text(object_type_name(self.m_type)).width(150.0).show_ui(ui, |ui| {
                         for (t, n) in OBJECT_TYPES {
                             ui.selectable_value(&mut self.m_type, *t, *n);
                         }
-                    },
-                );
-                ui.add(egui::DragValue::new(&mut self.m_inst).range(0..=WILDCARD_INSTANCE)).on_hover_text(tr("Instance"));
-                egui::ComboBox::from_id_salt("bac_m_prop").selected_text(property_name(self.m_prop)).width(170.0).show_ui(
-                    ui,
-                    |ui| {
+                    });
+                    number(ui, egui::DragValue::new(&mut self.m_inst).range(0..=WILDCARD_INSTANCE)).on_hover_text(tr("Instance"));
+                });
+                field(ui, true, "Property", 240.0, |ui| {
+                    egui::ComboBox::from_id_salt("bac_m_prop").selected_text(property_name(self.m_prop)).width(170.0).show_ui(ui, |ui| {
                         for (p, n) in PROPERTIES {
                             ui.selectable_value(&mut self.m_prop, *p, format!("{n} ({p})"));
                         }
-                    },
-                );
-                ui.add(egui::DragValue::new(&mut self.m_prop).range(0..=4_194_303)).on_hover_text(tr("Property ID"));
-                ui.checkbox(&mut self.m_use_index, tr("Index"));
-                ui.add_enabled(self.m_use_index, egui::DragValue::new(&mut self.m_index));
-                let dev = self.device();
-                ui.add_enabled_ui(!self.busy && dev.is_some(), |ui| {
-                    if ui.button(tr("Read")).clicked() {
+                    });
+                    number(ui, egui::DragValue::new(&mut self.m_prop).range(0..=4_194_303)).on_hover_text(tr("Property ID"));
+                });
+                field(ui, true, "", 210.0, |ui| {
+                    switch(ui, &mut self.m_use_index, tr("Index"));
+                    if self.m_use_index {
+                        number(ui, egui::DragValue::new(&mut self.m_index));
+                    }
+                    if ui.add_enabled(dev.is_some(), egui::Button::new(tr("Read"))).clicked() {
                         if let Some(dev) = dev {
                             let c = Cmd::ReadProp {
                                 dev,
@@ -787,54 +746,72 @@ impl BacnetTool {
             ui.add_space(2.0);
         });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            let dev = self.device();
+            // The table can still show the device that was selected before.
+            let other = dev.clone().filter(|d| Some(d.instance) != self.objects_of || self.objects.is_empty());
+            if let (Some(d), false) = (other, self.busy) {
+                let read = |ui: &mut egui::Ui| ui_util::primary_button(ui, &format!("📋 Read the objects of device {}", d.instance)).clicked();
+                let clicked = if self.objects.is_empty() {
+                    ui.vertical_centered(|ui| {
+                        ui.add_space((ui.available_height() * 0.3).max(16.0));
+                        ui.label(egui::RichText::new("📋").size(42.0));
+                        ui.add_space(6.0);
+                        read(ui)
+                    })
+                    .inner
+                } else {
+                    read(ui)
+                };
+                if clicked {
+                    self.send(Cmd::ReadObjects(d), "Reading object list ...");
+                }
+            }
+            if self.objects.is_empty() {
+                if self.busy {
+                    ui_util::loading_state(ui, &self.status, self.progress);
+                }
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
-                let dev = self.device();
-                ui.add_enabled_ui(!self.busy && dev.is_some(), |ui| {
-                    if ui.button(tr("📋 Read objects")).on_hover_text(tr("Or double-click a device")).clicked() {
-                        if let Some(d) = dev {
-                            self.send(Cmd::ReadObjects(d), "Reading object list ...");
-                        }
-                    }
-                });
-                ui.add_enabled_ui(!self.busy && !self.refreshing && !self.objects.is_empty(), |ui| {
-                    if ui.button(tr("⟳ Refresh")).clicked() {
-                        self.start_refresh();
-                    }
-                });
+                if let Some(inst) = self.objects_of {
+                    ui.strong(trm(&format!("Device {inst}")));
+                }
                 let point = self.selected_obj.and_then(|r| self.visible_objects().get(r).copied());
                 ui.add_enabled_ui(!self.busy && point.is_some(), |ui| {
                     if ui.button(tr("✏ Write...")).on_hover_text(tr("Or double-click an object")).clicked() {
                         self.open_write(point.unwrap());
                     }
                 });
-                ui.checkbox(&mut self.auto, tr("Auto refresh every"));
-                ui.add(egui::DragValue::new(&mut self.auto_ms).range(1000..=3_600_000).suffix(" ms"));
-                ui.label(tr("Filter:"));
-                ui_util::text(ui, &mut self.filter, 120.0);
-                if ui.button(tr("Copy CSV")).clicked() {
-                    let mut s = ui_util::csv_row(&["Object", "Name", "Present Value", "Units", "Status"]);
-                    for o in &self.objects {
-                        s += &ui_util::csv_row(&[o.id.to_string(), o.name.clone(), o.value.clone(), o.units.clone(), o.status.clone()]);
+                ui.add_enabled_ui(!self.busy && !self.refreshing, |ui| {
+                    if ui.button(tr("⟳ Refresh")).clicked() {
+                        self.start_refresh();
                     }
-                    ui.ctx().copy_text(s);
-                }
-                if let Some(inst) = self.objects_of {
-                    ui.label(trm(&format!("Device {inst}")));
-                }
+                });
+                switch(ui, &mut self.auto, tr("Repeat every"));
+                number(ui, egui::DragValue::new(&mut self.auto_ms).range(1000..=3_600_000).suffix(" ms"));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.filter).desired_width(170.0).margin(egui::vec2(6.0, 4.0)).hint_text(ui_util::hint(tr("🔍 Name or number"))),
+                );
+                ui.menu_button(tr("More ⏷"), |ui| {
+                    if ui.button(tr("Copy CSV")).clicked() {
+                        let mut s = ui_util::csv_row(&["Object", "Name", "Present Value", "Units", "Status"]);
+                        for o in &self.objects {
+                            s += &ui_util::csv_row(&[o.id.to_string(), o.name.clone(), o.value.clone(), o.units.clone(), o.status.clone()]);
+                        }
+                        ui.ctx().copy_text(s);
+                        ui.close_menu();
+                    }
+                    if ui.button(tr("Read any property")).clicked() {
+                        self.show_read = !self.show_read;
+                        ui.close_menu();
+                    }
+                });
             });
             if self.busy {
                 if let Some(p) = self.progress {
                     ui_util::progress_bar(ui, ui.available_width(), Some(p));
                 }
-            }
-            if self.objects.is_empty() {
-                if self.busy {
-                    ui_util::loading_state(ui, &self.status, self.progress);
-                } else {
-                    ui_util::empty_state(ui, "📋", "No objects loaded", "Double-click a device to read its object list");
-                }
-                return;
             }
             let vis = self.visible_objects();
             let objs = &self.objects;
@@ -867,6 +844,68 @@ impl BacnetTool {
         self.write_window(ctx);
     }
 
+    fn find_ui(&mut self, ui: &mut egui::Ui) {
+        const ALL: &str = "255.255.255.255";
+        let free = !self.busy;
+        fields(ui, |ui| {
+            field(ui, free, tr("Network"), 260.0, |ui| {
+                let now = match self.subnets.iter().find(|s| s.0.to_string() == self.bcast) {
+                    Some(s) => s.1.clone(),
+                    None if self.bcast == ALL => tr("All networks").to_string(),
+                    None => self.bcast.clone(),
+                };
+                egui::ComboBox::from_id_salt("bac_subnets").selected_text(raise(&now)).width(250.0).truncate().show_ui(ui, |ui| {
+                    ui.selectable_value(&mut self.bcast, ALL.to_string(), tr("All networks"));
+                    for (b, label) in &self.subnets {
+                        ui.selectable_value(&mut self.bcast, b.to_string(), raise(label));
+                    }
+                });
+            });
+            field(ui, free, "", 150.0, |ui| {
+                if ui_util::primary_button(ui, "🔍 Find devices").clicked() {
+                    let c = Cmd::Discover {
+                        dest: self.bcast.clone(),
+                        range: self.use_range.then_some(self.range),
+                        wait: Duration::from_millis(self.wait_ms),
+                        local_bcasts: self.subnets.iter().map(|s| s.0).collect(),
+                    };
+                    self.send(c, "Who-Is sent, waiting for I-Am ...");
+                }
+            });
+            field(ui, free, tr("Or enter the IP of a device"), 210.0, |ui| {
+                let r = ui.add(
+                    egui::TextEdit::singleline(&mut self.add_ip).desired_width(130.0).margin(egui::vec2(6.0, 4.0)).hint_text(ui_util::hint("192.168.1.20")),
+                );
+                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                let some = !self.add_ip.trim().is_empty();
+                if ui.add_enabled(some, egui::Button::new(tr("Add"))).clicked() || (enter && some) {
+                    self.send(Cmd::AddByIp(self.add_ip.clone()), "Reading device object ...");
+                }
+            });
+        });
+        if !self.advanced {
+            return;
+        }
+        fields(ui, |ui| {
+            field(ui, true, tr("Engine"), 230.0, |ui| self.engine_ui(ui));
+            field(ui, free, "Broadcast", 130.0, |ui| ui_util::text(ui, &mut self.bcast, 120.0));
+            field(ui, free, tr("Wait for devices"), 90.0, |ui| number(ui, egui::DragValue::new(&mut self.wait_ms).range(500..=30000).suffix(" ms")));
+            field(ui, free, tr("Wait for an answer"), 90.0, |ui| number(ui, egui::DragValue::new(&mut self.timeout_ms).range(200..=30000).suffix(" ms")));
+            field(ui, free, tr("Retries"), 60.0, |ui| number(ui, egui::DragValue::new(&mut self.retries).range(0..=5)));
+            field(ui, free, "", 330.0, |ui| {
+                switch(ui, &mut self.use_range, tr("Only device numbers"));
+                ui.add_enabled_ui(self.use_range, |ui| {
+                    number(ui, egui::DragValue::new(&mut self.range.0).range(0..=WILDCARD_INSTANCE));
+                    ui.label("–");
+                    number(ui, egui::DragValue::new(&mut self.range.1).range(0..=WILDCARD_INSTANCE));
+                });
+            });
+        });
+        if let Some(p) = self.local_port {
+            ui.label(egui::RichText::new(trm(&format!("Local UDP port: {p}"))).small().weak());
+        }
+    }
+
     /// The device whose objects are in the table.
     fn objects_device(&self) -> Option<Device> {
         self.devices.iter().find(|d| Some(d.0.instance) == self.objects_of).map(|d| d.0.clone())
@@ -891,6 +930,8 @@ impl BacnetTool {
         let (mut open, mut send) = (true, None);
         egui::Window::new(tr("Write a value"))
             .id(egui::Id::new("bac_write"))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
             .open(&mut open)
             .collapsible(false)
             .resizable(false)

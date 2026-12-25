@@ -5,7 +5,7 @@ pub mod proto;
 mod tests;
 
 use crate::i18n::{tr, trm};
-use crate::ui_util;
+use crate::ui_util::{self, field, fields, number, switch};
 use crate::write_box::WriteBox;
 use eframe::egui;
 use proto::{edit_text, oid_name, oid_to_string, parse_oid, value_from_text, Client, Target, VarBind, Version, SET_TYPES};
@@ -13,16 +13,16 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::time::{Duration, Instant};
 
 const PRESETS: &[(&str, &str)] = &[
-    ("1.3.6.1.2.1.1", "system (walk)"),
-    ("1.3.6.1.2.1.1.1.0", "sysDescr.0"),
-    ("1.3.6.1.2.1.1.3.0", "sysUpTime.0"),
-    ("1.3.6.1.2.1.1.5.0", "sysName.0"),
-    ("1.3.6.1.2.1.1.6.0", "sysLocation.0"),
-    ("1.3.6.1.2.1.2.2", "ifTable (walk)"),
-    ("1.3.6.1.2.1.31.1.1", "ifXTable (walk)"),
-    ("1.3.6.1.2.1.25", "host resources (walk)"),
-    ("1.3.6.1.2.1.33", "UPS-MIB (walk)"),
-    ("1.3.6.1.4.1", "enterprises (walk)"),
+    ("1.3.6.1.2.1.1", "About the device"),
+    ("1.3.6.1.2.1.1.1.0", "Description"),
+    ("1.3.6.1.2.1.1.3.0", "Time since start"),
+    ("1.3.6.1.2.1.1.5.0", "Name"),
+    ("1.3.6.1.2.1.1.6.0", "Location"),
+    ("1.3.6.1.2.1.2.2", "Network ports"),
+    ("1.3.6.1.2.1.31.1.1", "Network ports (64-bit counters)"),
+    ("1.3.6.1.2.1.25", "Computer: CPU, memory, disks"),
+    ("1.3.6.1.2.1.33", "UPS: battery, power"),
+    ("1.3.6.1.4.1", "Values of the manufacturer"),
 ];
 
 #[derive(Clone, Copy, PartialEq)]
@@ -61,6 +61,7 @@ pub struct SnmpTool {
     write_community: String,
     rows: Vec<VarBind>,
     selected: Option<usize>,
+    advanced: bool,
     auto: bool,
     auto_ms: u64,
     next_auto: Instant,
@@ -88,11 +89,12 @@ impl SnmpTool {
             write_community: "private".into(),
             rows: Vec::new(),
             selected: None,
+            advanced: false,
             auto: false,
             auto_ms: 5000,
             next_auto: Instant::now(),
             busy: false,
-            status: "Enter the agent IP and an OID, then press Get / Get Next / Walk".into(),
+            status: "Enter the IP address of the device, choose what to read and press Read".into(),
             is_err: false,
             tx,
             rx,
@@ -146,11 +148,16 @@ impl SnmpTool {
                 Op::GetNext => c.get_next(&oids).map(|v| (v, 0)),
                 Op::Walk => {
                     let (tx2, ctx2) = (tx.clone(), ctx.clone());
-                    c.walk(&oids[0], max, move |n| {
+                    let mut v = c.walk(&oids[0], max, move |n| {
                         let _ = tx2.send(Evt::Progress(n));
                         ctx2.request_repaint();
-                    })
-                    .map(|v| (v, 0))
+                    })?;
+                    if v.is_empty() {
+                        // There is nothing below a single value: read the value itself.
+                        v = c.get(&oids).unwrap_or_default();
+                        v.retain(|vb| !vb.value.is_exception());
+                    }
+                    Ok((v, 0))
                 }
                 Op::Refresh => c.get_many(&oids).map(|(v, failed)| (v, failed.len())),
             });
@@ -173,6 +180,8 @@ impl SnmpTool {
         let (mut open, mut send) = (true, false);
         egui::Window::new(tr("Write a value"))
             .id(egui::Id::new("snmp_write"))
+            .pivot(egui::Align2::CENTER_CENTER)
+            .default_pos(ctx.screen_rect().center())
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -292,10 +301,12 @@ impl SnmpTool {
                                 Op::Get => "Get",
                                 Op::GetNext => "GetNext",
                             };
-                            if op == Op::Walk {
+                            if op == Op::Walk && n > 0 {
                                 ui_util::toast(&self.ctx, ui_util::ToastKind::Success, format!("Walk finished — {n} values"));
                             }
-                            if skipped > 0 {
+                            if n == 0 {
+                                self.set_status("The device has no values at this OID", true);
+                            } else if skipped > 0 {
                                 self.set_status(format!("{what}: {n} value(s) in {ms} ms, {skipped} OID(s) rejected by the agent"), true);
                             } else {
                                 self.set_status(format!("{what} OK — {n} value(s) in {ms} ms"), false);
@@ -321,6 +332,71 @@ impl SnmpTool {
         ui.ctx().copy_text(s);
     }
 
+    fn device_ui(&mut self, ui: &mut egui::Ui) {
+        let mut read = false;
+        fields(ui, |ui| {
+            field(ui, true, tr("IP address of the device"), 150.0, |ui| {
+                let r = ui_util::text(ui, &mut self.host, 140.0);
+                read = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            field(ui, true, "Community", 110.0, |ui| ui_util::text(ui, &mut self.community, 100.0).on_hover_text(tr("Like a password for reading. Often public.")));
+            if self.advanced {
+                field(ui, true, tr("Version"), 110.0, |ui| ui_util::segmented(ui, &mut self.version, &[(Version::V1, "v1"), (Version::V2c, "v2c")]));
+                field(ui, true, tr("Port"), 60.0, |ui| number(ui, egui::DragValue::new(&mut self.port).range(1..=65535)));
+                field(ui, true, tr("Wait for an answer"), 100.0, |ui| number(ui, egui::DragValue::new(&mut self.timeout_ms).range(100..=30000).suffix(" ms")));
+                field(ui, true, tr("Retries"), 60.0, |ui| number(ui, egui::DragValue::new(&mut self.retries).range(0..=5)));
+                field(ui, true, tr("Most values to read"), 90.0, |ui| number(ui, egui::DragValue::new(&mut self.walk_max).range(10..=100000)));
+            }
+        });
+        if read {
+            self.read();
+        }
+    }
+
+    /// One value ends in .0; anything else is a group that has to be walked.
+    fn is_single(&self) -> bool {
+        self.oid.trim().ends_with(".0")
+    }
+
+    fn read(&mut self) {
+        self.start(if self.is_single() { Op::Get } else { Op::Walk });
+    }
+
+    fn oid_ui(&mut self, ui: &mut egui::Ui) {
+        fields(ui, |ui| {
+            field(ui, true, tr("Common values"), 260.0, |ui| {
+                let now = PRESETS.iter().find(|p| p.0 == self.oid.trim()).map_or(tr("Other (enter the OID)"), |p| tr(p.1));
+                egui::ComboBox::from_id_salt("snmp_presets").selected_text(now).width(250.0).show_ui(ui, |ui| {
+                    for (oid, name) in PRESETS {
+                        ui.selectable_value(&mut self.oid, oid.to_string(), tr(name)).on_hover_text(*oid);
+                    }
+                });
+            });
+            let mut read = false;
+            field(ui, true, "OID", 230.0, |ui| {
+                let r = ui_util::text(ui, &mut self.oid, 220.0);
+                read = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            field(ui, !self.busy, "", 260.0, |ui| {
+                read |= ui_util::primary_button(ui, "▶ Read").clicked();
+                if ui.button(tr("✏ Write...")).clicked() {
+                    self.open_write();
+                }
+                ui.menu_button(tr("More ⏷"), |ui| {
+                    for (op, name) in [(Op::Get, tr("Get: only this OID")), (Op::GetNext, tr("Get Next: the OID after this")), (Op::Walk, tr("Walk: everything below this OID"))] {
+                        if ui.button(name).clicked() {
+                            self.start(op);
+                            ui.close_menu();
+                        }
+                    }
+                });
+            });
+            if read {
+                self.read();
+            }
+        });
+    }
+
     pub fn show(&mut self, ctx: &egui::Context) {
         self.process_events();
         if self.auto && !self.busy && !self.rows.is_empty() && Instant::now() >= self.next_auto {
@@ -332,77 +408,34 @@ impl SnmpTool {
         }
 
         ui_util::status_bar(ctx, "snmp_status", &self.status, self.is_err, self.busy);
-        egui::TopBottomPanel::top("snmp_top").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui_util::page_header(ui, "📡", "SNMP Browser", "SNMP v1 / v2c — Get, Get Next, Walk, Set");
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("Agent IP:"));
-                ui_util::text(ui, &mut self.host, 130.0);
-                ui.label(tr("Port:"));
-                ui.add(egui::DragValue::new(&mut self.port).range(1..=65535));
-                ui.label(tr("Version:"));
-                egui::ComboBox::from_id_salt("snmp_ver")
-                    .selected_text(if self.version == Version::V1 { "v1" } else { "v2c" })
-                    .width(60.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut self.version, Version::V1, "v1");
-                        ui.selectable_value(&mut self.version, Version::V2c, "v2c");
-                    });
-                ui.label(tr("Community:"));
-                ui_util::text(ui, &mut self.community, 90.0);
-                ui.label(tr("Timeout:"));
-                ui.add(egui::DragValue::new(&mut self.timeout_ms).range(100..=30000).suffix(" ms"));
-                ui.label(tr("Retries:"));
-                ui.add(egui::DragValue::new(&mut self.retries).range(0..=5));
-            });
-            ui.horizontal_wrapped(|ui| {
-                ui.label(tr("OID:"));
-                let r = ui_util::text(ui, &mut self.oid, 260.0);
-                if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
-                    self.start(Op::Get);
-                }
-                egui::ComboBox::from_id_salt("snmp_presets").selected_text(tr("Presets")).width(80.0).show_ui(ui, |ui| {
-                    for (oid, name) in PRESETS {
-                        if ui.selectable_label(false, format!("{name}  —  {oid}")).clicked() {
-                            self.oid = oid.to_string();
-                        }
-                    }
-                });
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    if ui_util::primary_button(ui, "Get").clicked() {
-                        self.start(Op::Get);
-                    }
-                    if ui.button(tr("Get Next")).clicked() {
-                        self.start(Op::GetNext);
-                    }
-                    if ui_util::primary_button(ui, "🚶 Walk").clicked() {
-                        self.start(Op::Walk);
-                    }
-                    if ui.button(tr("✏ Write...")).clicked() {
-                        self.open_write();
-                    }
-                });
-                ui.label(tr("Max:"));
-                ui.add(egui::DragValue::new(&mut self.walk_max).range(10..=100000));
+        ui_util::top_panel(ctx, "snmp_top", |ui| {
+            ui_util::page_header(ui, "📡", "SNMP Browser", "Read and write values of network devices, UPS and printers", "snmp");
+            let mut more = self.advanced;
+            ui_util::step(ui, 1, tr("Which device"), Some(&mut more), |ui| self.device_ui(ui));
+            self.advanced = more;
+            ui_util::step(ui, 2, tr("Choose what to read"), None, |ui| self.oid_ui(ui));
+        });
+
+        let frame = egui::Frame::central_panel(&ctx.style()).inner_margin(egui::Margin::symmetric(12.0, 4.0));
+        egui::CentralPanel::default().frame(frame).show(ctx, |ui| {
+            if self.rows.is_empty() {
                 if self.busy {
-                    ui_util::spinner(ui, 20.0);
+                    ui_util::loading_state(ui, &self.status, None);
+                } else {
+                    ui_util::empty_state(ui, "📡", "No values yet", "Fill in steps 1 and 2, then press Read. The values appear here.");
                 }
-            });
+                return;
+            }
             ui.horizontal_wrapped(|ui| {
-                ui.add_enabled_ui(!self.busy && !self.rows.is_empty(), |ui| {
-                    if ui.button(tr("⟳ Refresh values")).clicked() {
+                ui.strong(trm(&format!("{} rows", self.rows.len())));
+                ui.add_enabled_ui(!self.busy, |ui| {
+                    if ui.button(tr("⟳ Refresh")).clicked() {
                         self.start(Op::Refresh);
                     }
                 });
-                ui.checkbox(&mut self.auto, tr("Auto refresh every"));
-                ui.add(egui::DragValue::new(&mut self.auto_ms).range(500..=3_600_000).suffix(" ms"));
-                ui.separator();
-                if ui.button(tr("Copy CSV")).clicked() {
-                    self.copy_csv(ui);
-                    self.set_status(format!("Copied {} rows to clipboard", self.rows.len()), false);
-                }
-                if ui.button(tr("Remove selected")).clicked() {
+                switch(ui, &mut self.auto, tr("Repeat every"));
+                number(ui, egui::DragValue::new(&mut self.auto_ms).range(500..=3_600_000).suffix(" ms"));
+                if ui.add_enabled(self.selected.is_some(), egui::Button::new(tr("Remove"))).clicked() {
                     if let Some(i) = self.selected.take() {
                         if i < self.rows.len() {
                             self.rows.remove(i);
@@ -413,20 +446,11 @@ impl SnmpTool {
                     self.rows.clear();
                     self.selected = None;
                 }
-                ui.label(trm(&format!("{} rows", self.rows.len())));
-            });
-            ui.add_space(2.0);
-        });
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            if self.rows.is_empty() {
-                if self.busy {
-                    ui_util::loading_state(ui, &self.status, None);
-                } else {
-                    ui_util::empty_state(ui, "📡", "No values yet", "Enter the agent IP and an OID, then press Get or Walk");
+                if ui.button(tr("Copy CSV")).clicked() {
+                    self.copy_csv(ui);
+                    self.set_status(format!("Copied {} rows to clipboard", self.rows.len()), false);
                 }
-                return;
-            }
+            });
             let rows = &self.rows;
             let dbl = ui_util::table(
                 ui,
