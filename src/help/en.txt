@@ -41,6 +41,9 @@ Reads and writes values of Modbus devices over Serial RTU, Modbus TCP/IP or RTU 
 
 # bacnet
 Finds BACnet/IP devices, lists their objects, reads values and commands points.
+## The first time
+- The first time the program starts, it downloads what this page needs. You do not have to install Python yourself.
+- If the computer was offline then, connect it to the internet and press [[Try again]] on this page.
 ## Find devices
 1. Choose your [[Network]], or keep [[All networks]].
 2. Press [[🔍 Find devices]]. Devices that answer are listed on the left.
@@ -59,9 +62,6 @@ Finds BACnet/IP devices, lists their objects, reads values and commands points.
 ## Read any property
 1. Choose [[More ⏷]] > [[Read any property]]. A row opens below the table; double-click an object to fill it in.
 2. Choose the property and press [[Read]]. Turn on [[Index]] to read one item of a list.
-## Engine (in More settings)
-- [[Built-in]] works without installing anything.
-- **BAC0 (Python)** can help when a device sends long answers or is behind a router. Press [[⬇ Install BAC0]] the first time; it needs Python 3.10 or newer and the internet.
 ## If it does not work
 - The computer must be in the same subnet as the devices to find them.
 - Close other BACnet programs, because they use the same port (UDP 47808).

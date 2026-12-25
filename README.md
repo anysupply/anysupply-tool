@@ -31,14 +31,13 @@
 - รองรับอุปกรณ์หลัง BACnet router (MS/TP) ผ่าน SNET/DNET
 - **More → Read any property**: ReadProperty อ่าน property ใดก็ได้ ระบุ index ได้
 - ดับเบิลคลิก object หรือกด ✏ Write... เพื่อเขียน present-value ที่ priority 1–16 (ค่าเริ่มต้น 8) และกด Release เพื่อคืน priority (เขียน NULL)
-- ใช้ UDP 47808 — ถ้ามีโปรแกรม BACnet อื่นเปิดอยู่จะใช้พอร์ตอื่นแทน (อาจไม่ได้รับ I-Am ที่เป็น broadcast)
+- ใช้ UDP 47808 — ต้องปิดโปรแกรม BACnet อื่นที่ใช้พอร์ตนี้ก่อน
 
-### Engine: Built-in / BAC0 (Python)
+### BAC0 (Python)
 
-- เลือกได้ที่ **⚙ More settings → Engine** — ใช้ทีละตัว เพราะทั้งคู่ใช้ UDP 47808 (โปรแกรมจำค่าที่เลือกไว้)
-- **Built-in**: เขียนด้วย Rust ไม่ต้องติดตั้งอะไรเพิ่ม
-- **BAC0 (Python)**: ใช้ library [BAC0](https://github.com/ChristianTremblay/BAC0) — รองรับ segmentation และถาม router เพื่อค้นหาอุปกรณ์ใน network หลัง router ให้เอง
-- ครั้งแรกกด **Install BAC0** (ต้องมี Python 3.10 ขึ้นไปและอินเทอร์เน็ต) จะติดตั้งใน virtual environment แยกของโปรแกรม ไม่ยุ่งกับ Python ของเครื่อง (Windows: `%USERPROFILE%\.anysupply-tool\bac0-venv`, macOS: `~/Library/Application Support/ANYSUPPLY Tool/bac0-venv`)
+- หน้านี้ใช้ library [BAC0](https://github.com/ChristianTremblay/BAC0) คุยกับอุปกรณ์ — รองรับ segmentation และถาม router เพื่อค้นหาอุปกรณ์ใน network หลัง router ให้เอง
+- เปิดโปรแกรมครั้งแรก โปรแกรมจะโหลด Python แยกของตัวเอง ([python-build-standalone](https://github.com/astral-sh/python-build-standalone)) และ BAC0 ให้ก่อนเข้าหน้าหลัก (ประมาณ 30 MB) — ไม่ต้องติดตั้ง Python เอง และไม่ยุ่งกับ Python ของเครื่อง
+- เก็บไว้ที่ Windows: `%USERPROFILE%\.anysupply-tool\bac0-python`, macOS: `~/Library/Application Support/ANYSUPPLY Tool/bac0-python` — เครื่องที่ไม่มีอินเทอร์เน็ตให้คัดลอกโฟลเดอร์นี้มาจากเครื่องอื่นที่เป็นระบบเดียวกัน
 - BAC0 ใช้ network interface ที่ไปถึง Broadcast / IP ที่ระบุ — ถ้ามีหลาย interface ให้เลือกจากช่อง **Network**
 
 ## OPC UA Client

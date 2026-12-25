@@ -97,13 +97,15 @@ fn newer_release(json: &str, current: &str, files: &str) -> Result<Option<Releas
     }))
 }
 
-/// Runs curl; `-q` ignores the user's curlrc, which could turn off certificate checks.
-fn curl(args: &[&str]) -> Result<String, String> {
-    #[cfg(windows)]
-    let program = PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join(r"System32\curl.exe");
-    #[cfg(not(windows))]
-    let program = "/usr/bin/curl";
-    let mut c = Command::new(program);
+/// A program that comes with Windows.
+pub fn system32(name: &str) -> PathBuf {
+    PathBuf::from(std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into())).join("System32").join(name)
+}
+
+/// Runs curl in `dir`; `-q` ignores the user's curlrc, which could turn off certificate checks.
+fn curl(dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut c = Command::new(if cfg!(windows) { system32("curl.exe") } else { "/usr/bin/curl".into() });
+    c.current_dir(dir);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
     c.args(["-q", "-sSL", "--connect-timeout", "15"]);
@@ -119,7 +121,7 @@ fn curl(args: &[&str]) -> Result<String, String> {
 }
 
 fn check(src: &Source) -> Result<Option<Release>, String> {
-    let out = curl(&["--max-time", "30", "-H", "Accept: application/vnd.github+json", "-w", "\n%{http_code}", &src.api])?;
+    let out = curl(&std::env::temp_dir(), &["--max-time", "30", "-H", "Accept: application/vnd.github+json", "-w", "\n%{http_code}", &src.api])?;
     let (body, code) = out.rsplit_once('\n').unwrap_or(("", &out));
     match code {
         "200" => newer_release(body, env!("CARGO_PKG_VERSION"), &src.files),
@@ -129,13 +131,17 @@ fn check(src: &Source) -> Result<Option<Release>, String> {
     }
 }
 
-fn download(r: &Release, dest: &Path) -> Result<(), String> {
-    let path = dest.to_str().ok_or("The program's folder name cannot be used")?;
+/// Downloads `url` to the file `dest`, which must have this checksum.
+pub fn download(url: &str, sha256: &str, dest: &Path) -> Result<(), String> {
+    // Only the name of the file: curl on Windows does not understand every letter in a path.
+    let (Some(dir), Some(name)) = (dest.parent(), dest.file_name().and_then(|n| n.to_str())) else {
+        return Err("The program's folder name cannot be used".into());
+    };
     // Give up when the transfer stalls for 30 s, not after a fixed time.
-    curl(&["-f", "--speed-limit", "1", "--speed-time", "30", "-o", path, &r.url])?;
+    curl(dir, &["-f", "--speed-limit", "1", "--speed-time", "30", "-o", name, url])?;
     let data = std::fs::read(dest).map_err(|e| format!("Cannot read the download: {e}"))?;
     let got: String = Sha256::digest(&data).iter().map(|b| format!("{b:02x}")).collect();
-    if got != r.sha256 {
+    if got != sha256 {
         return Err("The download is damaged (checksum does not match)".into());
     }
     Ok(())
@@ -280,7 +286,7 @@ impl Updater {
         std::thread::spawn(move || {
             let run = || {
                 let dir = make_staging(&app)?;
-                download(&r, &file)?;
+                download(&r.url, &r.sha256, &file)?;
                 Self::set(&state, &ctx, State::Installing);
                 swap(&unpack(&file, &dir)?, &app, &dir)
             };
@@ -493,16 +499,8 @@ mod tests {
             }
         });
         let d = temp("download");
-        let mut r = Release {
-            version: "1.0.0".into(),
-            notes: String::new(),
-            url,
-            size: 5,
-            sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".into(),
-        };
-        download(&r, &d.join("f")).unwrap();
-        r.sha256 = "00".into();
-        assert!(download(&r, &d.join("f")).unwrap_err().contains("checksum"));
+        download(&url, "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824", &d.join("f")).unwrap();
+        assert!(download(&url, "00", &d.join("f")).unwrap_err().contains("checksum"));
         std::fs::remove_dir_all(d).unwrap();
     }
 }

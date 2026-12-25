@@ -1,10 +1,9 @@
-// BACnet/IP (Annex J) client: BVLC + NPDU + APDU encoding, Who-Is / I-Am,
-// ReadProperty, ReadPropertyMultiple and WriteProperty.
+// BACnet data: values and their encoding, addresses, names, and `Bus`, which sends the requests.
 
 use crate::write_box::{parse, parse_bool, parse_float};
 use std::fmt;
-use std::net::{SocketAddr, SocketAddrV4, ToSocketAddrs, UdpSocket};
-use std::time::{Duration, Instant};
+use std::net::{SocketAddr, ToSocketAddrs};
+use std::time::Duration;
 
 pub const DEFAULT_PORT: u16 = 47808;
 pub const WILDCARD_INSTANCE: u32 = 4_194_303;
@@ -30,9 +29,6 @@ pub struct ObjectId {
 impl ObjectId {
     pub fn new(kind: u16, instance: u32) -> Self {
         ObjectId { kind, instance }
-    }
-    pub fn raw(self) -> u32 {
-        ((self.kind as u32 & 0x3FF) << 22) | (self.instance & 0x3F_FFFF)
     }
     pub fn from_raw(v: u32) -> Self {
         ObjectId { kind: (v >> 22) as u16, instance: v & 0x3F_FFFF }
@@ -170,36 +166,6 @@ pub fn uint_bytes(v: u32) -> Vec<u8> {
     let b = v.to_be_bytes();
     let skip = b.iter().take_while(|x| **x == 0).count().min(3);
     b[skip..].to_vec()
-}
-
-pub fn enc_uint(out: &mut Vec<u8>, num: u8, ctx: bool, v: u32) {
-    let b = uint_bytes(v);
-    enc_tag(out, num, ctx, b.len());
-    out.extend(b);
-}
-
-#[allow(dead_code)] // used by tests
-pub fn enc_enum(out: &mut Vec<u8>, v: u32) {
-    enc_uint(out, 9, false, v);
-}
-
-pub fn enc_object(out: &mut Vec<u8>, num: u8, ctx: bool, o: ObjectId) {
-    enc_tag(out, num, ctx, 4);
-    out.extend_from_slice(&o.raw().to_be_bytes());
-}
-
-pub fn enc_open(out: &mut Vec<u8>, num: u8) {
-    out.push(if num >= 15 { 0xFE } else { (num << 4) | 0x0E });
-    if num >= 15 {
-        out.push(num);
-    }
-}
-
-pub fn enc_close(out: &mut Vec<u8>, num: u8) {
-    out.push(if num >= 15 { 0xFF } else { (num << 4) | 0x0F });
-    if num >= 15 {
-        out.push(num);
-    }
 }
 
 /// Encodes a primitive value with its application tag.
@@ -414,218 +380,7 @@ pub fn read_values(b: &[u8], pos: &mut usize, close: u8) -> Result<Vec<Value>, B
     }
 }
 
-// ---------- BVLC / NPDU ----------
-
-pub fn encode_frame(broadcast: bool, dest: Option<&(u16, Vec<u8>)>, expect_reply: bool, apdu: &[u8]) -> Vec<u8> {
-    let mut npdu = vec![0x01, if expect_reply { 0x04 } else { 0x00 }];
-    if let Some((net, mac)) = dest {
-        npdu[1] |= 0x20;
-        npdu.extend_from_slice(&net.to_be_bytes());
-        npdu.push(mac.len() as u8);
-        npdu.extend_from_slice(mac);
-        npdu.push(0xFF); // hop count
-    }
-    npdu.extend_from_slice(apdu);
-    let len = (npdu.len() + 4) as u16;
-    let mut out = vec![0x81, if broadcast { 0x0B } else { 0x0A }];
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend(npdu);
-    out
-}
-
-/// A received application frame.
-pub struct Frame<'a> {
-    /// IP address the frame came from (original source for Forwarded-NPDU).
-    pub from: SocketAddr,
-    /// Source network / MAC when the frame came through a router.
-    pub snet: Option<(u16, Vec<u8>)>,
-    pub apdu: &'a [u8],
-}
-
-pub fn decode_frame(b: &[u8], from: SocketAddr) -> Option<Frame<'_>> {
-    if b.len() < 6 || b[0] != 0x81 {
-        return None;
-    }
-    let (mut from, mut pos) = (from, 4);
-    match b[1] {
-        0x0A | 0x0B => {}
-        0x04 if b.len() >= 12 => {
-            from = SocketAddr::V4(SocketAddrV4::new(
-                [b[4], b[5], b[6], b[7]].into(),
-                u16::from_be_bytes([b[8], b[9]]),
-            ));
-            pos = 10;
-        }
-        _ => return None,
-    }
-    let len = (u16::from_be_bytes([b[2], b[3]]) as usize).min(b.len());
-    let b = &b[..len];
-    if *b.get(pos)? != 0x01 {
-        return None;
-    }
-    let control = *b.get(pos + 1)?;
-    pos += 2;
-    if control & 0x20 != 0 {
-        let dlen = *b.get(pos + 2)? as usize;
-        pos += 3 + dlen;
-    }
-    let mut snet = None;
-    if control & 0x08 != 0 {
-        let net = u16::from_be_bytes([*b.get(pos)?, *b.get(pos + 1)?]);
-        let slen = *b.get(pos + 2)? as usize;
-        let mac = b.get(pos + 3..pos + 3 + slen)?.to_vec();
-        snet = Some((net, mac));
-        pos += 3 + slen;
-    }
-    if control & 0x20 != 0 {
-        pos += 1; // hop count
-    }
-    if control & 0x80 != 0 {
-        return None; // network layer message
-    }
-    Some(Frame { from, snet, apdu: b.get(pos..)? })
-}
-
-pub fn encode_who_is(range: Option<(u32, u32)>) -> Vec<u8> {
-    let mut apdu = vec![0x10, 0x08];
-    if let Some((lo, hi)) = range {
-        enc_uint(&mut apdu, 0, true, lo);
-        enc_uint(&mut apdu, 1, true, hi);
-    }
-    apdu
-}
-
-/// Parses an I-Am APDU: (instance, max_apdu, segmentation, vendor).
-pub fn decode_i_am(apdu: &[u8]) -> Option<(u32, u32, u32, u32)> {
-    if apdu.len() < 2 || apdu[0] != 0x10 || apdu[1] != 0x00 {
-        return None;
-    }
-    let mut pos = 2;
-    let mut vals = Vec::new();
-    for _ in 0..4 {
-        let t = read_tag(apdu, &mut pos).ok()?;
-        vals.push(dec_app(&t).ok()?);
-    }
-    match (&vals[0], &vals[1], &vals[2], &vals[3]) {
-        (Value::Object(o), Value::Unsigned(m), Value::Enum(s), Value::Unsigned(v)) if o.kind == OBJ_DEVICE => {
-            Some((o.instance, *m as u32, *s, *v as u32))
-        }
-        _ => None,
-    }
-}
-
-pub fn encode_read_property(invoke: u8, obj: ObjectId, prop: u32, index: Option<u32>) -> Vec<u8> {
-    let mut apdu = vec![0x00, 0x05, invoke, 0x0C];
-    enc_object(&mut apdu, 0, true, obj);
-    enc_uint(&mut apdu, 1, true, prop);
-    if let Some(i) = index {
-        enc_uint(&mut apdu, 2, true, i);
-    }
-    apdu
-}
-
-/// `value` is the encoded value; a priority only matters to commandable objects.
-pub fn encode_write_property(invoke: u8, obj: ObjectId, prop: u32, value: &[u8], priority: u8) -> Vec<u8> {
-    let mut apdu = vec![0x00, 0x05, invoke, 0x0F];
-    enc_object(&mut apdu, 0, true, obj);
-    enc_uint(&mut apdu, 1, true, prop);
-    enc_open(&mut apdu, 3);
-    apdu.extend_from_slice(value);
-    enc_close(&mut apdu, 3);
-    enc_uint(&mut apdu, 4, true, priority as u32);
-    apdu
-}
-
-pub fn encode_read_property_multiple(invoke: u8, obj: ObjectId, props: &[u32]) -> Vec<u8> {
-    let mut apdu = vec![0x00, 0x05, invoke, 0x0E];
-    enc_object(&mut apdu, 0, true, obj);
-    enc_open(&mut apdu, 1);
-    for p in props {
-        enc_uint(&mut apdu, 0, true, *p);
-    }
-    enc_close(&mut apdu, 1);
-    apdu
-}
-
-/// Checks the reply header; returns the service-specific bytes of a ComplexACK.
-pub fn check_reply(apdu: &[u8], invoke: u8) -> Option<Result<&[u8], BacError>> {
-    let kind = apdu.first()? >> 4;
-    if apdu.get(1) != Some(&invoke) || !(2..=7).contains(&kind) || kind == 4 {
-        return None;
-    }
-    Some(match kind {
-        2 => Ok(&[]),
-        3 => {
-            if apdu[0] & 0x08 != 0 {
-                Err(BacError::Invalid("segmented response is not supported".into()))
-            } else {
-                apdu.get(3..).ok_or_else(|| BacError::Invalid("short ComplexACK".into()))
-            }
-        }
-        5 => {
-            let mut pos = 3;
-            let mut next = || read_tag(apdu, &mut pos).ok().map(|t| dec_uint(t.data) as u32);
-            match (next(), next()) {
-                (Some(class), Some(code)) => Err(BacError::Error { class, code }),
-                _ => Err(BacError::Invalid("bad Error PDU".into())),
-            }
-        }
-        6 => Err(BacError::Reject(*apdu.get(2).unwrap_or(&0))),
-        _ => Err(BacError::Abort(*apdu.get(2).unwrap_or(&0))),
-    })
-}
-
-pub fn decode_read_property_ack(b: &[u8]) -> Result<Vec<Value>, BacError> {
-    let mut pos = 0;
-    loop {
-        let t = read_tag(b, &mut pos)?;
-        if t.kind == TagKind::Open(3) {
-            return read_values(b, &mut pos, 3);
-        }
-    }
-}
-
-/// Per-property results of a ReadPropertyMultiple-ACK for one object.
-pub fn decode_rpm_ack(b: &[u8]) -> Result<Vec<(u32, Result<Vec<Value>, BacError>)>, BacError> {
-    let mut pos = 0;
-    let mut out = Vec::new();
-    let t = read_tag(b, &mut pos)?;
-    if t.kind != TagKind::Ctx(0) {
-        return Err(BacError::Invalid("RPM-ACK: missing object id".into()));
-    }
-    if read_tag(b, &mut pos)?.kind != TagKind::Open(1) {
-        return Err(BacError::Invalid("RPM-ACK: missing result list".into()));
-    }
-    let mut prop = 0;
-    loop {
-        let t = read_tag(b, &mut pos)?;
-        match t.kind {
-            TagKind::Close(1) => return Ok(out),
-            TagKind::Ctx(2) => prop = dec_uint(t.data) as u32,
-            TagKind::Ctx(3) => {}
-            TagKind::Open(4) => out.push((prop, Ok(read_values(b, &mut pos, 4)?))),
-            TagKind::Open(5) => {
-                let v = read_values(b, &mut pos, 5)?;
-                let err = match (v.first(), v.get(1)) {
-                    (Some(Value::Enum(class)), Some(Value::Enum(code))) => BacError::Error { class: *class, code: *code },
-                    _ => BacError::Invalid("bad property error".into()),
-                };
-                out.push((prop, Err(err)));
-            }
-            k => return Err(BacError::Invalid(format!("RPM-ACK: unexpected tag {k:?}"))),
-        }
-    }
-}
-
-// ---------- client ----------
-
-pub struct Client {
-    sock: UdpSocket,
-    invoke: u8,
-    pub timeout: Duration,
-    pub retries: u32,
-    pub local_port: u16,
-}
+// ---------- addresses ----------
 
 pub fn parse_addr(s: &str) -> Result<SocketAddr, String> {
     let s = s.trim();
@@ -664,112 +419,14 @@ pub fn subnet_broadcast(ip: std::net::Ipv4Addr, prefix: u32) -> Option<std::net:
     Some((u32::from(ip) | !mask).into())
 }
 
-impl Client {
-    /// Binds the BACnet port (so broadcast I-Am replies are received); falls back to any port.
-    pub fn new(port: u16) -> Result<Client, String> {
-        let sock = UdpSocket::bind(("0.0.0.0", port))
-            .or_else(|_| UdpSocket::bind("0.0.0.0:0"))
-            .map_err(|e| format!("Cannot open UDP socket: {e}"))?;
-        sock.set_broadcast(true).map_err(|e| e.to_string())?;
-        let local_port = sock.local_addr().map(|a| a.port()).unwrap_or(0);
-        Ok(Client { sock, invoke: 0, timeout: Duration::from_secs(2), retries: 1, local_port })
-    }
-
-    fn recv(&self, buf: &mut [u8], until: Instant) -> Result<Option<(usize, SocketAddr)>, BacError> {
-        let left = until.saturating_duration_since(Instant::now());
-        if left.is_zero() {
-            return Ok(None);
-        }
-        self.sock.set_read_timeout(Some(left.max(Duration::from_millis(1)))).map_err(|e| BacError::Io(e.to_string()))?;
-        match self.sock.recv_from(buf) {
-            Ok(r) => Ok(Some(r)),
-            Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => Ok(None),
-            // Windows reports ICMP port-unreachable as ConnectionReset on UDP; ignore it.
-            Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => Ok(Some((0, ([0, 0, 0, 0], 0).into()))),
-            Err(e) => Err(BacError::Io(e.to_string())),
-        }
-    }
-
-    /// Sends Who-Is and collects I-Am replies for `wait`.
-    /// `broadcast` selects BVLC Original-Broadcast-NPDU (true) or Original-Unicast-NPDU.
-    pub fn who_is(
-        &mut self,
-        dest: SocketAddr,
-        broadcast: bool,
-        range: Option<(u32, u32)>,
-        wait: Duration,
-    ) -> Result<Vec<Device>, BacError> {
-        let is_bcast = broadcast;
-        let frame = encode_frame(is_bcast, None, false, &encode_who_is(range));
-        self.sock.send_to(&frame, dest).map_err(|e| BacError::Io(format!("send to {dest}: {e}")))?;
-        let until = Instant::now() + wait;
-        let mut devices: Vec<Device> = Vec::new();
-        let mut buf = [0u8; 1600];
-        while let Some((n, from)) = self.recv(&mut buf, until)? {
-            let Some(f) = decode_frame(&buf[..n], from) else { continue };
-            let Some((instance, max_apdu, segmentation, vendor_id)) = decode_i_am(f.apdu) else { continue };
-            if let Some((lo, hi)) = range {
-                if instance < lo || instance > hi {
-                    continue;
-                }
-            }
-            if !devices.iter().any(|d| d.instance == instance) {
-                devices.push(Device { instance, addr: f.from, net: f.snet, max_apdu, segmentation, vendor_id });
-            }
-        }
-        devices.sort_by_key(|d| d.instance);
-        Ok(devices)
-    }
-
-    /// Sends a confirmed request and returns the service data of the matching ACK.
-    fn transact(&mut self, dev: &Device, make: impl Fn(u8) -> Vec<u8>) -> Result<Vec<u8>, BacError> {
-        self.invoke = self.invoke.wrapping_add(1);
-        let invoke = self.invoke;
-        let frame = encode_frame(false, dev.net.as_ref(), true, &make(invoke));
-        let mut buf = vec![0u8; 1600];
-        for _ in 0..=self.retries {
-            self.sock.send_to(&frame, dev.addr).map_err(|e| BacError::Io(format!("send to {}: {e}", dev.addr)))?;
-            let until = Instant::now() + self.timeout;
-            while let Some((n, from)) = self.recv(&mut buf, until)? {
-                let Some(f) = decode_frame(&buf[..n], from) else { continue };
-                // A BBMD relays replies as Forwarded-NPDU: then `f.from` is the real originator.
-                if from.ip() != dev.addr.ip() && f.from.ip() != dev.addr.ip() {
-                    continue;
-                }
-                if dev.net.is_some() && f.snet != dev.net {
-                    continue;
-                }
-                match check_reply(f.apdu, invoke) {
-                    None => continue,
-                    Some(r) => return r.map(|body| body.to_vec()),
-                }
-            }
-        }
-        Err(BacError::Timeout)
-    }
-
-    pub fn read_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, index: Option<u32>) -> Result<Vec<Value>, BacError> {
-        let body = self.transact(dev, |i| encode_read_property(i, obj, prop, index))?;
-        decode_read_property_ack(&body)
-    }
-
-    pub fn read_multiple(
-        &mut self,
-        dev: &Device,
-        obj: ObjectId,
-        props: &[u32],
-    ) -> Result<Vec<(u32, Result<Vec<Value>, BacError>)>, BacError> {
-        let body = self.transact(dev, |i| encode_read_property_multiple(i, obj, props))?;
-        decode_rpm_ack(&body)
-    }
-}
+// ---------- requests ----------
 
 pub type PropResults = Vec<(u32, Result<Vec<Value>, BacError>)>;
 
-/// A BACnet engine: the built-in `Client` or the Python library BAC0.
+/// Sends BACnet requests: `Bac0`, or a simulated device in the tests.
 pub trait Bus {
     fn set_timing(&mut self, timeout: Duration, retries: u32);
-    fn who_is(&mut self, dest: SocketAddr, broadcast: bool, range: Option<(u32, u32)>, wait: Duration) -> Result<Vec<Device>, BacError>;
+    fn who_is(&mut self, dest: SocketAddr, range: Option<(u32, u32)>, wait: Duration) -> Result<Vec<Device>, BacError>;
     fn read_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, index: Option<u32>) -> Result<Vec<Value>, BacError>;
     fn read_multiple(&mut self, dev: &Device, obj: ObjectId, props: &[u32]) -> Result<PropResults, BacError>;
     /// Writes one encoded value (see `enc_value`).
@@ -794,25 +451,6 @@ pub trait Bus {
             progress(i, count);
         }
         Ok(out)
-    }
-}
-
-impl Bus for Client {
-    fn set_timing(&mut self, timeout: Duration, retries: u32) {
-        self.timeout = timeout;
-        self.retries = retries;
-    }
-    fn who_is(&mut self, dest: SocketAddr, broadcast: bool, range: Option<(u32, u32)>, wait: Duration) -> Result<Vec<Device>, BacError> {
-        Client::who_is(self, dest, broadcast, range, wait)
-    }
-    fn read_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, index: Option<u32>) -> Result<Vec<Value>, BacError> {
-        Client::read_property(self, dev, obj, prop, index)
-    }
-    fn read_multiple(&mut self, dev: &Device, obj: ObjectId, props: &[u32]) -> Result<PropResults, BacError> {
-        Client::read_multiple(self, dev, obj, props)
-    }
-    fn write_property(&mut self, dev: &Device, obj: ObjectId, prop: u32, value: &[u8], priority: u8) -> Result<(), BacError> {
-        self.transact(dev, |i| encode_write_property(i, obj, prop, value, priority)).map(|_| ())
     }
 }
 

@@ -3,8 +3,7 @@
 Usage: bac0_bridge.py <ip>/<prefix> <port>
 
 Reads one JSON request per line on stdin and writes one JSON reply per line on stdout.
-Property values are returned as the raw BACnet encoding (hex), so the application shows
-them exactly like the values read by its built-in engine.
+Property values are returned as the raw BACnet encoding (hex); the application decodes them.
 """
 import asyncio
 import json

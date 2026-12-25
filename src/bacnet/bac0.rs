@@ -1,91 +1,21 @@
-// BACnet engine backed by the Python library BAC0, run as a child process (bac0_bridge.py).
+// Talks to BACnet devices with the Python library BAC0, run as a child process (bac0_bridge.py).
 
 use super::proto::*;
 use serde_json::{json, Value as Json};
 use std::io::{BufRead, BufReader, Write};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
-use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
 const BRIDGE: &str = include_str!("bac0_bridge.py");
-const PACKAGES: [&str; 2] = ["BAC0==2026.7.25", "bacpypes3==0.2.2"];
 
-fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+pub fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut c = Command::new(program);
     #[cfg(windows)]
     std::os::windows::process::CommandExt::creation_flags(&mut c, 0x0800_0000); // CREATE_NO_WINDOW
     c
-}
-
-fn venv_dir() -> Option<PathBuf> {
-    if cfg!(windows) {
-        // Not in AppData: Python from the Microsoft Store writes there to a private copy of the
-        // folder, which this program does not see.
-        let home = std::env::var_os("USERPROFILE")?;
-        return Some(PathBuf::from(home).join(".anysupply-tool").join("bac0-venv"));
-    }
-    crate::ui_util::data_dir("LOCALAPPDATA").map(|d| d.join("bac0-venv"))
-}
-
-fn venv_python(venv: &Path) -> PathBuf {
-    if cfg!(windows) { venv.join("Scripts").join("python.exe") } else { venv.join("bin").join("python3") }
-}
-
-/// Written after a complete installation, so a half-finished one is not used.
-fn marker(venv: &Path) -> PathBuf {
-    venv.join("anysupply-packages.txt")
-}
-
-/// Python interpreter that has BAC0, if it is installed. `ANYSUPPLY_BAC0_PYTHON` overrides it.
-fn python() -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("ANYSUPPLY_BAC0_PYTHON") {
-        return Some(p.into());
-    }
-    let venv = venv_dir()?;
-    let ok = std::fs::read_to_string(marker(&venv)).is_ok_and(|s| s == PACKAGES.join("\n"));
-    Some(venv_python(&venv)).filter(|p| ok && p.exists())
-}
-
-pub fn is_installed() -> bool {
-    python().is_some()
-}
-
-/// Finds a Python 3.10+ interpreter. Apps started from Finder have a minimal PATH, so the
-/// usual install folders are tried too.
-fn find_base_python() -> Option<PathBuf> {
-    let names: &[&str] = if cfg!(windows) {
-        &["python", "py", "python3"]
-    } else {
-        &["python3", "/opt/homebrew/bin/python3", "/usr/local/bin/python3"]
-    };
-    names.iter().find_map(|n| {
-        let out = command(n)
-            .args(["-I", "-c", "import sys; assert sys.version_info >= (3, 10); print(sys.executable)"])
-            .output()
-            .ok()?;
-        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        (out.status.success() && !path.is_empty()).then(|| path.into())
-    })
-}
-
-/// Creates a private virtual environment and installs BAC0 from PyPI into it.
-pub fn install() -> Result<(), String> {
-    let base = find_base_python().ok_or("Python 3.10 or newer was not found — install it from python.org first")?;
-    let venv = venv_dir().ok_or("no folder for application data")?;
-    let run = |c: &mut Command| {
-        let out = c.output().map_err(|e| e.to_string())?;
-        if out.status.success() {
-            return Ok(());
-        }
-        let text = String::from_utf8_lossy(&out.stderr).trim().to_string();
-        Err(text.lines().last().unwrap_or("installation failed").to_string())
-    };
-    run(command(&base).args(["-I", "-m", "venv", "--clear"]).arg(&venv))?;
-    run(command(venv_python(&venv)).args(["-I", "-m", "pip", "install", "--disable-pip-version-check"]).args(PACKAGES))?;
-    std::fs::write(marker(&venv), PACKAGES.join("\n")).map_err(|e| e.to_string())
 }
 
 /// Address and prefix length of a local network interface.
@@ -139,7 +69,7 @@ struct Bridge {
 
 impl Bridge {
     fn start(interface: Interface, port: u16) -> Result<Bridge, String> {
-        let python = python().ok_or("BAC0 is not installed — press \"Install BAC0\"")?;
+        let python = super::setup::python().ok_or("BAC0 is not installed yet")?;
         let mut cmd = command(python);
         // BAC0 loads a .env file from the working directory: use a neutral one.
         cmd.current_dir(std::env::temp_dir());
@@ -320,7 +250,7 @@ impl Bus for Bac0 {
         self.retries = retries;
     }
 
-    fn who_is(&mut self, dest: SocketAddr, _: bool, range: Option<(u32, u32)>, wait: Duration) -> Result<Vec<Device>, BacError> {
+    fn who_is(&mut self, dest: SocketAddr, range: Option<(u32, u32)>, wait: Duration) -> Result<Vec<Device>, BacError> {
         let target = ipv4(dest)?;
         let (ip, prefix) = local_interface(target)?;
         let local = target.is_broadcast() || subnet_broadcast(ip, prefix) == Some(target);
@@ -363,6 +293,29 @@ impl Bus for Bac0 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replies_of_the_bridge() {
+        let v = |s: &str| serde_json::from_str::<Json>(s).unwrap();
+        let d = r#"{"instance": 77, "address": "10.0.0.5", "net": [5, "07"], "max_apdu": 480, "segmentation": 3, "vendor": 8}"#;
+        let d = parse_device(&v(d)).unwrap();
+        // Behind a router: the address is the one of the router.
+        assert_eq!((d.instance, d.addr, &d.net), (77, "10.0.0.5:47808".parse().unwrap(), &Some((5, vec![7]))));
+        assert_eq!(d.address_text(), "10.0.0.5:47808 → net 5 mac 7");
+        let local = r#"{"instance": 1, "address": "10.0.0.6:47809", "net": null, "max_apdu": 480, "segmentation": 3, "vendor": 8}"#;
+        assert_eq!(parse_device(&v(local)).unwrap().address_text(), "10.0.0.6:47809");
+
+        assert_eq!(parse_value(Some(&json!("3e4441ac00003f"))).unwrap(), [Value::Real(21.5)]);
+        for bad in [json!("3e4441ac"), json!("4441ac0000"), json!("3"), Json::Null] {
+            assert!(parse_value(Some(&bad)).is_err(), "{bad}");
+        }
+
+        assert_eq!(parse_error(&v(r#"{"class": 2, "code": 32}"#)), BacError::Error { class: 2, code: 32 });
+        assert_eq!(parse_error(&v(r#"{"reject": 9}"#)), BacError::Reject(9));
+        assert_eq!(parse_error(&v(r#"{"abort": 4}"#)), BacError::Abort(4));
+        assert_eq!(parse_error(&v(r#"{"timeout": true}"#)), BacError::Timeout);
+        assert_eq!(parse_error(&v(r#"{"message": "x"}"#)), BacError::Io("x".into()));
+    }
 
     #[test]
     fn interface_for_target() {

@@ -1,6 +1,7 @@
 // BACnet/IP Explorer: discover devices, list objects, read any property, write present values.
 
 mod bac0;
+pub mod setup;
 pub mod proto;
 #[cfg(test)]
 mod tests;
@@ -23,41 +24,9 @@ pub struct ObjRow {
     pub status: String,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Engine {
-    Native,
-    Bac0,
-}
-
-impl Engine {
-    fn name(self) -> &'static str {
-        match self {
-            Engine::Native => "Built-in",
-            Engine::Bac0 => "BAC0 (Python)",
-        }
-    }
-
-    fn file() -> Option<std::path::PathBuf> {
-        ui_util::data_dir("APPDATA").map(|d| d.join("bacnet_engine.txt"))
-    }
-
-    fn load() -> Engine {
-        let s = Engine::file().and_then(|p| std::fs::read_to_string(p).ok()).unwrap_or_default();
-        if s.trim() == "bac0" { Engine::Bac0 } else { Engine::Native }
-    }
-
-    fn save(self) {
-        if let Some(p) = Engine::file() {
-            let _ = std::fs::create_dir_all(p.parent().unwrap());
-            let _ = std::fs::write(p, if self == Engine::Bac0 { "bac0" } else { "native" });
-        }
-    }
-}
-
 enum Cmd {
-    Engine(Engine),
     Timing(Duration, u32),
-    Discover { dest: String, range: Option<(u32, u32)>, wait: Duration, local_bcasts: Vec<Ipv4Addr> },
+    Discover { dest: String, range: Option<(u32, u32)>, wait: Duration },
     AddByIp(String),
     ReadObjects(Device),
     Refresh(Device, Vec<ObjectId>),
@@ -69,9 +38,6 @@ enum Cmd {
 }
 
 enum Evt {
-    Ready(Result<u16, String>),
-    /// Result of installing BAC0.
-    Installed(Result<(), String>),
     Devices(Result<Vec<(Device, String)>, String>),
     Progress(String, Option<f32>),
     Objects(u32, Result<Vec<ObjRow>, String>),
@@ -201,34 +167,18 @@ fn local_subnets() -> Vec<(Ipv4Addr, String)> {
 
 /// The device at `addr`, found with a unicast Who-Is.
 fn who_is_at(c: &mut dyn Bus, addr: std::net::SocketAddr) -> Vec<Device> {
-    let mut found = c.who_is(addr, false, None, Duration::from_secs(1)).unwrap_or_default();
+    let mut found = c.who_is(addr, None, Duration::from_secs(1)).unwrap_or_default();
     // Other devices may announce themselves at the same time.
     found.retain(|d| d.addr == addr);
     found
 }
 
-fn worker(engine: Engine, cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Context) {
+fn worker(cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Context) {
     let send = |e: Evt| {
         let _ = evts.send(e);
         ctx.request_repaint();
     };
-    let open = |engine: Engine| -> Option<Box<dyn Bus>> {
-        if engine == Engine::Bac0 {
-            send(Evt::Ready(Ok(DEFAULT_PORT)));
-            return Some(Box::new(bac0::Bac0::new(DEFAULT_PORT)));
-        }
-        match Client::new(DEFAULT_PORT) {
-            Ok(c) => {
-                send(Evt::Ready(Ok(c.local_port)));
-                Some(Box::new(c))
-            }
-            Err(e) => {
-                send(Evt::Ready(Err(e)));
-                None
-            }
-        }
-    };
-    let mut bus = open(engine);
+    let c: &mut dyn Bus = &mut bac0::Bac0::new(DEFAULT_PORT);
     let mut use_rpm = true;
     let send_point = |c: &mut dyn Bus, dev: &Device, obj: ObjectId, use_rpm: &mut bool| {
         let row = read_row(c, dev, obj, use_rpm).map_err(|e| e.to_string());
@@ -244,35 +194,10 @@ fn worker(engine: Engine, cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Con
             .unwrap_or_default()
     };
     while let Ok(cmd) = cmds.recv() {
-        if let Cmd::Engine(e) = cmd {
-            drop(bus.take()); // both engines need UDP 47808
-            bus = open(e);
-            continue;
-        }
-        let Some(c) = bus.as_deref_mut() else {
-            let e = || "BACnet engine is not running".to_string();
-            match cmd {
-                Cmd::Discover { .. } | Cmd::AddByIp(_) => send(Evt::Devices(Err(e()))),
-                Cmd::ReadObjects(d) => send(Evt::Objects(d.instance, Err(e()))),
-                Cmd::Refresh(d, _) => send(Evt::Values(d.instance, Vec::new(), Some(e()))),
-                Cmd::ReadProp { .. } => send(Evt::Prop(Err(e()))),
-                Cmd::Point(d, _) => send(Evt::Point(d.instance, Err(e()), String::new())),
-                Cmd::Write { dev, obj, .. } => send(Evt::Written(dev.instance, obj, Err(e()))),
-                Cmd::Timing(..) | Cmd::Engine(_) => {}
-            }
-            continue;
-        };
         match cmd {
-            Cmd::Engine(_) => {}
             Cmd::Timing(t, r) => c.set_timing(t, r),
-            Cmd::Discover { dest, range, wait, local_bcasts } => {
-                let r = parse_broadcast(&dest).and_then(|a| {
-                    let bcast = match a {
-                        std::net::SocketAddr::V4(v4) => v4.ip().is_broadcast() || local_bcasts.contains(v4.ip()),
-                        _ => false,
-                    };
-                    c.who_is(a, bcast, range, wait).map_err(|e| e.to_string())
-                });
+            Cmd::Discover { dest, range, wait } => {
+                let r = parse_broadcast(&dest).and_then(|a| c.who_is(a, range, wait).map_err(|e| e.to_string()));
                 let r = r.map(|devs| {
                     devs.into_iter()
                         .map(|d| {
@@ -288,7 +213,7 @@ fn worker(engine: Engine, cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Con
                     let probe = Device { instance: WILDCARD_INSTANCE, addr, net: None, max_apdu: 480, segmentation: 3, vendor_id: 0 };
                     let v = match c.read_property(&probe, ObjectId::new(OBJ_DEVICE, WILDCARD_INSTANCE), PROP_OBJECT_IDENTIFIER, None) {
                         Ok(v) => v,
-                        Err(BacError::Timeout) => return Err(format!("{addr}: {}", BacError::Timeout)),
+                        Err(e @ (BacError::Timeout | BacError::Io(_))) => return Err(format!("{addr}: {e}")),
                         // Some devices do not know the wildcard instance: ask them with a unicast Who-Is.
                         Err(e) => {
                             let found = who_is_at(c, addr);
@@ -361,10 +286,6 @@ fn worker(engine: Engine, cmds: Receiver<Cmd>, evts: Sender<Evt>, ctx: egui::Con
 pub struct BacnetTool {
     cmd: Sender<Cmd>,
     evt: Receiver<Evt>,
-    evt_tx: Sender<Evt>,
-    engine: Engine,
-    bac0_installed: bool,
-    local_port: Option<u16>,
     advanced: bool,
     /// Shows the row that reads any property.
     show_read: bool,
@@ -408,7 +329,6 @@ impl BacnetTool {
     pub fn new(ctx: egui::Context) -> Self {
         let (cmd, cmd_rx) = channel();
         let (evt_tx, evt) = channel();
-        let engine = Engine::load();
         {
             // Look up local subnets in the background for the broadcast drop-down.
             let (tx, ctx) = (evt_tx.clone(), ctx.clone());
@@ -420,17 +340,13 @@ impl BacnetTool {
         std::thread::Builder::new()
             .name("bacnet-worker".into())
             .spawn({
-                let (ctx, tx) = (ctx.clone(), evt_tx.clone());
-                move || worker(engine, cmd_rx, tx, ctx)
+                let ctx = ctx.clone();
+                move || worker(cmd_rx, evt_tx, ctx)
             })
             .expect("cannot start BACnet thread");
         BacnetTool {
             cmd,
             evt,
-            evt_tx,
-            engine,
-            bac0_installed: bac0::is_installed(),
-            local_port: None,
             advanced: false,
             show_read: false,
             bcast: "255.255.255.255".into(),
@@ -488,27 +404,6 @@ impl BacnetTool {
     fn process_events(&mut self) {
         while let Ok(e) = self.evt.try_recv() {
             match e {
-                Evt::Ready(Ok(p)) => {
-                    self.local_port = Some(p);
-                    if p != DEFAULT_PORT {
-                        self.set_status(
-                            format!("UDP 47808 is in use by another program — using port {p}; broadcast I-Am replies may be missed"),
-                            true,
-                        );
-                    }
-                }
-                Evt::Ready(Err(e)) => self.set_status(e, true),
-                Evt::Installed(r) => {
-                    self.busy = false;
-                    self.bac0_installed = bac0::is_installed();
-                    match r {
-                        Ok(()) => {
-                            ui_util::toast(&self.ctx, ui_util::ToastKind::Success, "BAC0 installed");
-                            self.set_status("BAC0 installed — press Who-Is", false);
-                        }
-                        Err(e) => self.set_status(format!("Cannot install BAC0: {e}"), true),
-                    }
-                }
                 Evt::Progress(s, p) => {
                     self.status = s;
                     self.progress = p;
@@ -530,7 +425,11 @@ impl BacnetTool {
                                 ui_util::toast(&self.ctx, ui_util::ToastKind::Success, format!("Found {n} BACnet device(s)"));
                             }
                         }
-                        Err(e) => self.set_status(e, true),
+                        Err(e) => {
+                            // Gets BAC0 again if it was removed in the meantime.
+                            setup::start(&self.ctx);
+                            self.set_status(e, true);
+                        }
                     }
                 }
                 Evt::Objects(inst, r) => {
@@ -604,31 +503,6 @@ impl BacnetTool {
         }
     }
 
-    fn engine_ui(&mut self, ui: &mut egui::Ui) {
-        ui.add_enabled_ui(!self.busy && !self.refreshing, |ui| {
-            let before = self.engine;
-            ui_util::segmented(ui, &mut self.engine, &[Engine::Native, Engine::Bac0].map(|e| (e, tr(e.name()))));
-            if self.engine != before {
-                self.engine.save();
-                let _ = self.cmd.send(Cmd::Engine(self.engine));
-                self.set_status(format!("BACnet engine: {}", self.engine.name()), false);
-            }
-            if self.engine == Engine::Bac0 && !self.bac0_installed {
-                let b = ui.button(tr("⬇ Install BAC0")).on_hover_text(tr("Downloads BAC0 from PyPI into a private Python environment (needs Python 3.10+)"));
-                if b.clicked() {
-                    self.busy = true;
-                    self.progress = None;
-                    self.set_status("Installing BAC0 ...", false);
-                    let (tx, ctx) = (self.evt_tx.clone(), self.ctx.clone());
-                    std::thread::spawn(move || {
-                        let _ = tx.send(Evt::Installed(bac0::install()));
-                        ctx.request_repaint();
-                    });
-                }
-            }
-        });
-    }
-
     fn visible_objects(&self) -> Vec<usize> {
         let f = self.filter.to_lowercase();
         (0..self.objects.len())
@@ -641,6 +515,17 @@ impl BacnetTool {
 
     pub fn show(&mut self, ctx: &egui::Context) {
         self.process_events();
+        if !setup::is_ready() {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui_util::page_header(ui, "🏢", "BACnet/IP Explorer", "Find BACnet/IP devices, read their values and command points", "bacnet");
+                ui.vertical_centered(|ui| {
+                    ui_util::empty_state(ui, "🏢", "BACnet is not ready yet", "This page needs a download of about 30 MB. It is only done once.");
+                    ui.add_space(16.0);
+                    setup::show(ui);
+                });
+            });
+            return;
+        }
         if self.auto && !self.busy && !self.refreshing && !self.objects.is_empty() && Instant::now() >= self.next_auto {
             self.next_auto = Instant::now() + Duration::from_millis(self.auto_ms.max(1000));
             self.start_refresh();
@@ -867,7 +752,6 @@ impl BacnetTool {
                         dest: self.bcast.clone(),
                         range: self.use_range.then_some(self.range),
                         wait: Duration::from_millis(self.wait_ms),
-                        local_bcasts: self.subnets.iter().map(|s| s.0).collect(),
                     };
                     self.send(c, "Who-Is sent, waiting for I-Am ...");
                 }
@@ -887,7 +771,6 @@ impl BacnetTool {
             return;
         }
         fields(ui, |ui| {
-            field(ui, true, tr("Engine"), 230.0, |ui| self.engine_ui(ui));
             field(ui, free, "Broadcast", 130.0, |ui| ui_util::text(ui, &mut self.bcast, 120.0));
             field(ui, free, tr("Wait for devices"), 90.0, |ui| number(ui, egui::DragValue::new(&mut self.wait_ms).range(500..=30000).suffix(" ms")));
             field(ui, free, tr("Wait for an answer"), 90.0, |ui| number(ui, egui::DragValue::new(&mut self.timeout_ms).range(200..=30000).suffix(" ms")));
@@ -901,9 +784,6 @@ impl BacnetTool {
                 });
             });
         });
-        if let Some(p) = self.local_port {
-            ui.label(egui::RichText::new(trm(&format!("Local UDP port: {p}"))).small().weak());
-        }
     }
 
     /// The device whose objects are in the table.
